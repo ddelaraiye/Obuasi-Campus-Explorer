@@ -1,0 +1,6 @@
+{
+  "name": "KNUST Obuasi Campus Explorer",
+  "description": "Interactive digital campus atlas and spatial field guide for KNUST Obuasi Campus, Obuasi, Ghana.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
