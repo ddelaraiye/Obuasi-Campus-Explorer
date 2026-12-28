@@ -20,12 +20,20 @@ import {
   CampusLocation,
   DataStudioTab,
   GeoreferencedOverlay,
+  HostelListing,
   LatLng,
   MapClickMode,
   ProvenanceType,
   SpatialLayer,
 } from '../types/atlas';
-import { parseCsvUpload, parseGeoJsonUpload, parseKmlUpload } from '../utils/importers';
+import {
+  ImportResult,
+  parseCsvUpload,
+  parseGeoJsonUpload,
+  parseKmlUpload,
+} from '../utils/importers';
+import { StorageBackend, exportLayerAsGeoJson } from '../utils/storage';
+import { HostelManagerPanel } from './HostelManagerPanel';
 
 interface DataStudioDrawerProps {
   open: boolean;
@@ -39,6 +47,7 @@ interface DataStudioDrawerProps {
   onSaveLocation: (loc: CampusLocation, isEdit: boolean) => void;
   onClearEditing: () => void;
   importedLayers: SpatialLayer[];
+  layerLocationCounts: Record<string, number>;
   onAddImportedLayer: (layer: SpatialLayer, locations: CampusLocation[], summary: string) => void;
   onToggleLayer: (layerId: string) => void;
   onRemoveLayer: (layerId: string) => void;
@@ -52,11 +61,19 @@ interface DataStudioDrawerProps {
   osmLoading: boolean;
   osmFeatureCount: number;
   osmLastSynced: string | null;
+  osmStaleFallback?: boolean;
   onSyncOsm: () => void;
+  storageBackend: StorageBackend;
+  persistenceError: string | null;
+  onRetryPersist: () => void;
   onExportJson: () => void;
   onImportJsonFile: (file: File) => void;
   onExportCsv: () => void;
   onResetWorkspace: () => void;
+  hostels: HostelListing[];
+  onSaveHostel: (hostel: HostelListing) => void;
+  onDeleteHostel: (id: string) => void;
+  onImportHostels: (hostels: HostelListing[]) => void;
 }
 
 const LAYER_COLORS = ['#0F766E', '#14532D', '#B48A3E', '#1E3A5F', '#9A5B25', '#5B4B8A'];
@@ -73,6 +90,7 @@ export function DataStudioDrawer({
   onSaveLocation,
   onClearEditing,
   importedLayers,
+  layerLocationCounts,
   onAddImportedLayer,
   onToggleLayer,
   onRemoveLayer,
@@ -86,11 +104,19 @@ export function DataStudioDrawer({
   osmLoading,
   osmFeatureCount,
   osmLastSynced,
+  osmStaleFallback,
   onSyncOsm,
+  storageBackend,
+  persistenceError,
+  onRetryPersist,
   onExportJson,
   onImportJsonFile,
   onExportCsv,
   onResetWorkspace,
+  hostels,
+  onSaveHostel,
+  onDeleteHostel,
+  onImportHostels,
 }: DataStudioDrawerProps) {
   // Marker form state
   const [name, setName] = useState('');
@@ -107,11 +133,13 @@ export function DataStudioDrawer({
 
   // Import GIS state
   const [layerColor, setLayerColor] = useState(LAYER_COLORS[0]);
+  const [pendingImport, setPendingImport] = useState<ImportResult | null>(null);
   const [importStatus, setImportStatus] = useState<{
     tone: 'success' | 'error';
     message: string;
     warnings?: string[];
   } | null>(null);
+  const [calibrationError, setCalibrationError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   // Export/Reset state
@@ -204,6 +232,15 @@ export function DataStudioDrawer({
       address: editingLocation?.address,
       placeId: editingLocation?.placeId,
       sourceRef: editingLocation?.sourceRef ?? 'Manual entry via Data Studio',
+      sourceLayerId: editingLocation?.sourceLayerId,
+      rawProperties: editingLocation?.rawProperties,
+      modifiedFromSource: editingLocation
+        ? Boolean(
+            editingLocation.sourceLayerId ||
+              editingLocation.provenance !== 'user_added' ||
+              editingLocation.modifiedFromSource
+          )
+        : undefined,
       updatedAt: new Date().toISOString(),
     };
 
@@ -213,10 +250,11 @@ export function DataStudioDrawer({
 
   const handleGisFile = async (file: File) => {
     setImportStatus(null);
+    setPendingImport(null);
     try {
       const text = await file.text();
       const lower = file.name.toLowerCase();
-      let result;
+      let result: ImportResult;
       if (lower.endsWith('.kml')) {
         result = parseKmlUpload(text, file.name, layerColor);
       } else if (lower.endsWith('.csv')) {
@@ -224,12 +262,7 @@ export function DataStudioDrawer({
       } else {
         result = parseGeoJsonUpload(text, file.name, layerColor);
       }
-      onAddImportedLayer(result.layer, result.locations, result.summary);
-      setImportStatus({
-        tone: 'success',
-        message: result.summary,
-        warnings: result.warnings.length > 0 ? result.warnings.slice(0, 6) : undefined,
-      });
+      setPendingImport(result);
     } catch (err) {
       setImportStatus({
         tone: 'error',
@@ -238,12 +271,24 @@ export function DataStudioDrawer({
     }
   };
 
+  const handleConfirmImport = () => {
+    if (!pendingImport) return;
+    const layerWithColor = { ...pendingImport.layer, color: layerColor };
+    onAddImportedLayer(layerWithColor, pendingImport.locations, pendingImport.summary);
+    setImportStatus({
+      tone: 'success',
+      message: pendingImport.summary,
+      warnings: pendingImport.warnings.length > 0 ? pendingImport.warnings.slice(0, 6) : undefined,
+    });
+    setPendingImport(null);
+  };
+
   const handleOverlayImageUpload = (file: File) => {
-    if (file.size > 3.5 * 1024 * 1024) {
-      setImportStatus({
-        tone: 'error',
-        message: 'Image exceeds 3.5 MB. Compress it slightly so it can persist locally in the browser.',
-      });
+    setCalibrationError(null);
+    if (file.size > 8 * 1024 * 1024) {
+      setCalibrationError(
+        'Image exceeds 8 MB. Resize or compress it slightly before loading into the local browser workspace.'
+      );
       return;
     }
     const reader = new FileReader();
@@ -268,11 +313,24 @@ export function DataStudioDrawer({
       });
       onToggleCalibrationActive(true);
     };
+    reader.onerror = () => {
+      setCalibrationError('Unable to read image file.');
+    };
     reader.readAsDataURL(file);
   };
 
+  const duplicateLayerMatch = pendingImport
+    ? importedLayers.find(
+        (layer) =>
+          layer.contentHash &&
+          pendingImport.preview.contentHash &&
+          layer.contentHash === pendingImport.preview.contentHash
+      )
+    : null;
+
   return (
     <aside
+      role="dialog"
       aria-label="Data Studio"
       className="fixed md:relative right-0 left-0 md:left-auto bottom-0 md:top-0 z-40 w-full md:w-[390px] lg:w-[410px] h-[72vh] md:h-full bg-[#FAF9F6] border-t md:border-t-0 md:border-l border-[#E2DFD7] flex flex-col shadow-2xl md:shadow-none shrink-0"
     >
@@ -295,16 +353,19 @@ export function DataStudioDrawer({
           </button>
         </div>
 
-        <div className="mt-3 grid grid-cols-4 gap-1 p-0.5 bg-[#F2F0EA] rounded-lg">
+        <div role="tablist" aria-label="Data Studio tabs" className="mt-3 grid grid-cols-5 gap-1 p-0.5 bg-[#F2F0EA] rounded-lg">
           {([
-            ['markers', 'Markers'],
-            ['import', 'Import GIS'],
+            ['markers', 'Campus'],
+            ['hostels', 'Hostels'],
+            ['import', 'GIS'],
             ['calibrate', 'Calibrate'],
-            ['export', 'Sync & Data'],
+            ['export', 'Backup'],
           ] as Array<[DataStudioTab, string]>).map(([id, label]) => (
             <button
               key={id}
               type="button"
+              role="tab"
+              aria-selected={activeTab === id}
               onClick={() => onChangeTab(id)}
               className={`py-1.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 activeTab === id
@@ -320,6 +381,15 @@ export function DataStudioDrawer({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto atlas-scroll px-5 py-4 text-[13px]">
+        {activeTab === 'hostels' && (
+          <HostelManagerPanel
+            hostels={hostels}
+            onSaveHostel={onSaveHostel}
+            onDeleteHostel={onDeleteHostel}
+            onImportHostels={onImportHostels}
+          />
+        )}
+
         {activeTab === 'markers' && (
           <form onSubmit={handleMarkerSubmit} className="space-y-3.5">
             <div className="flex items-center justify-between">
@@ -587,6 +657,107 @@ export function DataStudioDrawer({
               </div>
             </div>
 
+            {pendingImport && (
+              <div className="p-3.5 rounded-xl bg-white border border-[#0F766E]/40 space-y-2.5 text-[12px]">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-semibold text-[#0F766E] uppercase tracking-wide">
+                      Import Preview · {pendingImport.preview.format}
+                    </div>
+                    <div className="font-bold text-[#1C2421] break-all">
+                      {pendingImport.preview.fileName}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPendingImport(null)}
+                    aria-label="Cancel import preview"
+                    className="p-1 text-[#56635E] hover:text-[#1C2421] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11.5px] border-t border-b border-[#EAE7DF] py-2">
+                  <div className="flex justify-between">
+                    <dt className="text-[#56635E]">Features</dt>
+                    <dd className="font-mono font-semibold text-[#1C2421]">
+                      {pendingImport.preview.featureCount}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="text-[#56635E]">Directory entries</dt>
+                    <dd className="font-mono font-semibold text-[#1C2421]">
+                      {pendingImport.preview.locationCount}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="text-[#56635E]">Skipped</dt>
+                    <dd className="font-mono text-[#1C2421]">
+                      {pendingImport.preview.skippedCount}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="text-[#56635E]">Duplicates</dt>
+                    <dd className="font-mono text-[#1C2421]">
+                      {pendingImport.preview.duplicateCount}
+                    </dd>
+                  </div>
+                </dl>
+
+                {pendingImport.preview.geometryTypes.length > 0 && (
+                  <div className="text-[11px] text-[#56635E]">
+                    <span className="font-semibold text-[#1C2421]">Geometries: </span>
+                    <span className="font-mono">
+                      {pendingImport.preview.geometryTypes.join(', ')}
+                    </span>
+                  </div>
+                )}
+
+                {pendingImport.preview.detectedAttributes.length > 0 && (
+                  <div className="text-[11px] text-[#56635E]">
+                    <span className="font-semibold text-[#1C2421]">Attributes: </span>
+                    <span className="font-mono">
+                      {pendingImport.preview.detectedAttributes.slice(0, 12).join(', ')}
+                      {pendingImport.preview.detectedAttributes.length > 12 ? '…' : ''}
+                    </span>
+                  </div>
+                )}
+
+                {duplicateLayerMatch && (
+                  <div className="p-2 rounded-md bg-[#F7F1E3] border border-[#E5D6B2] text-[#6E521C] text-[11px]">
+                    This file matches the content of existing layer{' '}
+                    <strong>{duplicateLayerMatch.name}</strong>. Confirming will add a duplicate layer.
+                  </div>
+                )}
+
+                {pendingImport.preview.warnings.length > 0 && (
+                  <ul className="list-disc pl-5 text-[11px] text-[#7A5B21] space-y-0.5 max-h-24 overflow-y-auto atlas-scroll">
+                    {pendingImport.preview.warnings.slice(0, 8).map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleConfirmImport}
+                    className="flex-1 py-2 px-3 rounded-lg bg-[#14532D] text-[#FAF9F6] text-[12px] font-semibold hover:bg-[#0F4223] cursor-pointer"
+                  >
+                    Confirm Import
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingImport(null)}
+                    className="py-2 px-3 rounded-lg border border-[#E2DFD7] bg-white text-[#56635E] text-[12px] font-semibold hover:bg-[#F2F0EA] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
             {importStatus && (
               <div
                 className={`p-3 rounded-lg text-[12px] border space-y-1 ${
@@ -619,43 +790,61 @@ export function DataStudioDrawer({
                   Imported Layers ({importedLayers.length})
                 </h4>
                 <ul className="divide-y divide-[#EAE7DF] border border-[#E2DFD7] rounded-lg bg-white overflow-hidden">
-                  {importedLayers.map((layer) => (
-                    <li
-                      key={layer.id}
-                      className="px-3 py-2.5 flex items-center justify-between gap-2 text-[12px]"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="w-3 h-3 rounded-sm shrink-0"
-                          style={{ backgroundColor: layer.color }}
-                        />
-                        <div className="min-w-0">
-                          <div className="font-semibold text-[#1C2421] truncate">{layer.name}</div>
-                          <div className="text-[11px] text-[#56635E] font-mono">
-                            {layer.features.length} features
+                  {importedLayers.map((layer) => {
+                    const markerCount = layerLocationCounts[layer.id] ?? 0;
+                    return (
+                      <li
+                        key={layer.id}
+                        className="px-3 py-2.5 flex items-center justify-between gap-2 text-[12px]"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-3 h-3 rounded-sm shrink-0"
+                            style={{ backgroundColor: layer.color }}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#1C2421] truncate">{layer.name}</div>
+                            <div className="text-[11px] text-[#56635E] font-mono">
+                              {layer.features.length} features · {markerCount} pins
+                            </div>
                           </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onToggleLayer(layer.id)}
-                          aria-label={layer.visible ? 'Hide layer' : 'Show layer'}
-                          className="p-1.5 rounded hover:bg-[#F2F0EA] text-[#56635E] cursor-pointer"
-                        >
-                          {layer.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveLayer(layer.id)}
-                          aria-label="Remove layer"
-                          className="p-1.5 rounded hover:bg-[#FAECEC] text-[#9E2A2B] cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </li>
-                  ))}
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => exportLayerAsGeoJson(layer)}
+                            aria-label={`Export ${layer.name} as GeoJSON`}
+                            title="Export GeoJSON"
+                            className="p-1.5 rounded hover:bg-[#F2F0EA] text-[#56635E] cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleLayer(layer.id)}
+                            aria-label={layer.visible ? 'Hide layer' : 'Show layer'}
+                            aria-pressed={layer.visible}
+                            className="p-1.5 rounded hover:bg-[#F2F0EA] text-[#56635E] cursor-pointer"
+                          >
+                            {layer.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveLayer(layer.id)}
+                            aria-label={`Remove layer ${layer.name}`}
+                            title={
+                              markerCount > 0
+                                ? `Removes layer and its ${markerCount} linked marker(s)`
+                                : 'Remove layer'
+                            }
+                            className="p-1.5 rounded hover:bg-[#FAECEC] text-[#9E2A2B] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}
@@ -687,6 +876,17 @@ export function DataStudioDrawer({
                 e.target.value = '';
               }}
             />
+
+            {calibrationError && (
+              <div className="p-2.5 rounded-md bg-[#FAECEC] border border-[#E6C5C5] text-[12px] text-[#9E2A2B] flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{calibrationError}</span>
+              </div>
+            )}
+
+            <div className="p-2.5 rounded-lg bg-[#F2F0EA] text-[11px] text-[#56635E] leading-relaxed">
+              <strong className="text-[#1C2421]">Alignment note:</strong> Two-corner placement with rotation is intended for visual overlay alignment, not survey-grade affine or polynomial georeferencing.
+            </div>
 
             {overlay && (
               <div className="space-y-3.5 p-3.5 rounded-xl bg-white border border-[#E2DFD7]">
@@ -828,7 +1028,7 @@ export function DataStudioDrawer({
                 <h3 className="text-[13px] font-bold text-[#1C2421]">OpenStreetMap Live Data</h3>
                 <p className="text-[12px] text-[#56635E] mt-0.5">
                   {osmFeatureCount > 0
-                    ? `${osmFeatureCount} live features loaded${osmLastSynced ? ` · synced ${osmLastSynced.slice(11, 16)}` : ''}`
+                    ? `${osmFeatureCount} ${osmStaleFallback ? 'cached' : 'live'} features loaded${osmLastSynced ? ` · synced ${osmLastSynced.slice(11, 16)}` : ''}`
                     : 'Fetch real building footprints, roads, footpaths, and campus boundaries around KNUST Obuasi Campus.'}
                 </p>
               </div>
@@ -848,8 +1048,28 @@ export function DataStudioDrawer({
               <div>
                 <h3 className="text-[13px] font-bold text-[#1C2421]">Local Atlas Backup</h3>
                 <p className="text-[12px] text-[#56635E] mt-0.5">
-                  Your custom markers, edits, bookmarks, imported GIS layers, and map calibration are saved automatically in this browser.
+                  Saved locally using{' '}
+                  <span className="font-mono text-[#1C2421]">
+                    {storageBackend === 'indexeddb'
+                      ? 'IndexedDB'
+                      : storageBackend === 'localstorage'
+                      ? 'localStorage (fallback)'
+                      : 'in-memory only'}
+                  </span>
+                  . Export JSON backups regularly to move workspaces across browsers.
                 </p>
+                {persistenceError && (
+                  <div className="mt-2 p-2 rounded-md bg-[#FAECEC] border border-[#E6C5C5] text-[11.5px] text-[#9E2A2B] space-y-1">
+                    <div>{persistenceError}</div>
+                    <button
+                      type="button"
+                      onClick={onRetryPersist}
+                      className="font-semibold underline cursor-pointer"
+                    >
+                      Retry save
+                    </button>
+                  </div>
+                )}
               </div>
 
               <button

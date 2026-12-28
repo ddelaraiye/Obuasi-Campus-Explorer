@@ -24,7 +24,7 @@ import {
 import {
   bearingToCardinal,
   computeBearingDegrees,
-  computePolygonAreaSqMeters,
+  computeGeometryAreaSqMeters,
   formatArea,
   formatCoordinatesDD,
   formatCoordinatesDMS,
@@ -58,6 +58,7 @@ interface LocationDossierProps {
   followUps: FollowUpEntry[];
   followUpLoading: boolean;
   onAskFollowUp: (question: string) => void;
+  showMaintainerActions?: boolean;
 }
 
 export function LocationDossier({
@@ -85,6 +86,7 @@ export function LocationDossier({
   followUps,
   followUpLoading,
   onAskFollowUp,
+  showMaintainerActions = false,
 }: LocationDossierProps) {
   const [questionInput, setQuestionInput] = useState('');
 
@@ -116,15 +118,18 @@ export function LocationDossier({
         }
       : null;
 
-  const polygonAreaSqM =
-    location.geometry?.type === 'Polygon' && Array.isArray(location.geometry.coordinates)
-      ? computePolygonAreaSqMeters(
-          (location.geometry.coordinates as Array<Array<[number, number]>>)[0] ?? []
-        )
-      : 0;
+  const polygonAreaSqM = location.geometry ? computeGeometryAreaSqMeters(location.geometry) : 0;
 
-  const canEdit = true;
-  const canDelete = location.provenance === 'user_added' || location.provenance === 'provisional';
+  const rawEntries = location.rawProperties
+    ? Object.entries(location.rawProperties).filter(
+        ([, v]) => v !== null && v !== undefined && String(v).trim() !== '' && typeof v !== 'object'
+      )
+    : [];
+
+  const canEdit = showMaintainerActions;
+  const canDelete =
+    showMaintainerActions &&
+    (location.provenance === 'user_added' || location.provenance === 'provisional');
 
   const handleAskSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -166,6 +171,7 @@ export function LocationDossier({
         <div className="mt-3 flex flex-wrap items-center gap-1.5">
           <button
             type="button"
+            aria-pressed={isBookmarked}
             onClick={onToggleBookmark}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
               isBookmarked
@@ -204,7 +210,7 @@ export function LocationDossier({
                 <Ruler className="w-3.5 h-3.5" />
               </button>
             </>
-          ) : (
+          ) : showMaintainerActions ? (
             <button
               type="button"
               onClick={() => onRepositionLocation(location)}
@@ -213,6 +219,10 @@ export function LocationDossier({
               <MapPin className="w-3.5 h-3.5" />
               <span>Place on Map</span>
             </button>
+          ) : (
+            <span className="text-[11.5px] text-[#9A5B25]">
+              Coordinates pending confirmation
+            </span>
           )}
 
           {canEdit && (
@@ -239,16 +249,18 @@ export function LocationDossier({
         </div>
 
         {/* 4 Dossier Tabs */}
-        <div className="mt-3.5 grid grid-cols-4 gap-1 p-0.5 bg-[#F2F0EA] rounded-lg">
+        <div role="tablist" aria-label="Dossier sections" className="mt-3.5 grid grid-cols-4 gap-1 p-0.5 bg-[#F2F0EA] rounded-lg">
           {([
             ['overview', 'Overview'],
             ['facilities', 'Facilities'],
-            ['access', 'Access'],
-            ['metrics', 'Metrics'],
+            ['access', 'Getting There'],
+            ['metrics', 'More Info'],
           ] as Array<[DossierTab, string]>).map(([id, label]) => (
             <button
               key={id}
               type="button"
+              role="tab"
+              aria-selected={activeTab === id}
               onClick={() => onChangeTab(id)}
               className={`py-1.5 text-[12px] font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 activeTab === id
@@ -304,6 +316,11 @@ export function LocationDossier({
                   {location.sourceRef && (
                     <span className="block text-[11px] text-[#56635E] mt-0.5">
                       {location.sourceRef}
+                    </span>
+                  )}
+                  {location.modifiedFromSource && (
+                    <span className="block text-[11px] text-[#7A5B21] mt-0.5">
+                      Edited locally from source record
                     </span>
                   )}
                 </dd>
@@ -492,6 +509,22 @@ export function LocationDossier({
                 <p className="text-[13px] text-[#56635E] font-mono">{location.openingHours}</p>
               </div>
             )}
+
+            {rawEntries.length > 0 && (
+              <details className="pt-2 border-t border-[#EAE7DF]">
+                <summary className="text-[12px] font-semibold text-[#56635E] hover:text-[#1C2421] cursor-pointer select-none">
+                  Original Source Attributes ({rawEntries.length})
+                </summary>
+                <dl className="mt-2 divide-y divide-[#EAE7DF] border border-[#E2DFD7] rounded-lg bg-white text-[11.5px] overflow-hidden">
+                  {rawEntries.slice(0, 30).map(([key, value]) => (
+                    <div key={key} className="px-3 py-1.5 flex justify-between gap-3">
+                      <dt className="font-mono text-[#56635E] shrink-0">{key}</dt>
+                      <dd className="text-[#1C2421] text-right break-all">{String(value)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
+            )}
           </div>
         )}
 
@@ -632,7 +665,7 @@ export function LocationDossier({
               <strong className="text-[#1C2421]">Geodetic Note:</strong> Straight-line distances and bearings use spherical haversine formulas. Polygon areas are derived only from verified OpenStreetMap or imported GeoJSON/KML boundaries.
             </div>
 
-            {location.coordinates && (
+            {showMaintainerActions && location.coordinates && (
               <button
                 type="button"
                 onClick={() => onRepositionLocation(location)}

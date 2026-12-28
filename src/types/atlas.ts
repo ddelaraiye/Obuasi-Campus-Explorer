@@ -14,9 +14,101 @@ export type CampusCategory =
 export type ProvenanceType =
   | 'verified_google'
   | 'verified_institutional'
+  | 'verified_property'
   | 'osm_live'
   | 'provisional'
   | 'user_added';
+
+export type StudentRoute =
+  | 'home'
+  | 'explore'
+  | 'hostels'
+  | 'essentials'
+  | 'saved'
+  | 'guide'
+  | 'manage';
+
+export type HostelVerificationStatus =
+  | 'verified'
+  | 'awaiting_verification'
+  | 'provisional'
+  | 'outdated';
+
+export type HostelAvailability =
+  | 'available'
+  | 'limited'
+  | 'full'
+  | 'unconfirmed';
+
+export type HostelRentPeriod =
+  | 'per_academic_year'
+  | 'per_semester'
+  | 'per_month';
+
+export type HostelRoomType =
+  | 'single'
+  | 'shared_2'
+  | 'shared_3'
+  | 'shared_4_plus'
+  | 'self_contained'
+  | 'other';
+
+export type HostelFacility =
+  | 'water'
+  | 'electricity'
+  | 'private_bathroom'
+  | 'shared_bathroom'
+  | 'kitchen'
+  | 'furnishing'
+  | 'internet'
+  | 'security'
+  | 'parking'
+  | 'study_room'
+  | 'laundry'
+  | 'generator_backup';
+
+export interface HostelContactDetails {
+  phone: string | null;
+  whatsapp: string | null;
+  notes: string | null;
+}
+
+export interface HostelListing {
+  id: string;
+  name: string;
+  description: string | null;
+  coordinates: LatLng | null;
+  neighbourhood: string | null;
+  community: string | null;
+  address: string | null;
+  images: string[];
+  rentAmount: number | null;
+  currency: 'GHS';
+  rentPeriod: HostelRentPeriod | null;
+  additionalCharges: string | null;
+  lastPriceVerifiedAt: string | null;
+  roomTypes: HostelRoomType[];
+  occupancy: string | null;
+  facilities: HostelFacility[];
+  otherAmenities: string[];
+  furnishing: string | null;
+  availability: HostelAvailability;
+  availabilityConfirmedAt: string | null;
+  contactDetails: HostelContactDetails;
+  provenance: ProvenanceType;
+  verificationStatus: HostelVerificationStatus;
+  sourceReference: string | null;
+  /** Kept separate from public description (maintainer-only notes). */
+  internalNotes: string | null;
+  lastVerifiedAt: string | null;
+  updatedAt: string;
+}
+
+export interface StudentPreferences {
+  preferredHostelView: 'list' | 'map';
+  defaultBasemap: BasemapMode;
+  osmSearchRadiusMeters: number;
+}
 
 export type LayerGroup =
   | 'academic'
@@ -31,9 +123,19 @@ export interface LatLng {
   lng: number;
 }
 
+export type GeoJsonGeometryType =
+  | 'Point'
+  | 'MultiPoint'
+  | 'LineString'
+  | 'MultiLineString'
+  | 'Polygon'
+  | 'MultiPolygon'
+  | 'GeometryCollection';
+
 export interface SimpleGeometry {
-  type: 'Point' | 'LineString' | 'Polygon';
-  coordinates: unknown;
+  type: GeoJsonGeometryType;
+  coordinates?: unknown;
+  geometries?: SimpleGeometry[];
 }
 
 export interface CampusLocation {
@@ -53,6 +155,12 @@ export interface CampusLocation {
   address?: string;
   sourceRef?: string;
   placeId?: string;
+  /** Originating dataset/layer ID when created via GIS import (prevents orphaned records). */
+  sourceLayerId?: string;
+  /** Original feature attributes preserved from GeoJSON, KML, CSV, or OSM. */
+  rawProperties?: Record<string, unknown>;
+  /** True when user edited a record imported from a dataset or baseline. */
+  modifiedFromSource?: boolean;
   updatedAt: string;
 }
 
@@ -69,10 +177,7 @@ export type SpatialLayerKind =
 export interface GeoJsonFeature {
   type: 'Feature';
   id?: string;
-  geometry: {
-    type: 'Point' | 'LineString' | 'Polygon';
-    coordinates: unknown;
-  };
+  geometry: SimpleGeometry;
   properties: Record<string, unknown>;
 }
 
@@ -85,6 +190,8 @@ export interface SpatialLayer {
   features: GeoJsonFeature[];
   provenance: ProvenanceType;
   sourceLabel?: string;
+  /** Content fingerprint for duplicate-dataset re-import detection. */
+  contentHash?: string;
   updatedAt: string;
 }
 
@@ -131,9 +238,9 @@ export type MapClickMode =
 
 export type DossierTab = 'overview' | 'facilities' | 'access' | 'metrics';
 
-export type DataStudioTab = 'markers' | 'import' | 'calibrate' | 'export';
+export type DataStudioTab = 'markers' | 'hostels' | 'import' | 'calibrate' | 'export';
 
-export type BasemapMode = 'atlas' | 'satellite';
+export type BasemapMode = 'atlas' | 'satellite' | 'hybrid';
 
 export interface RouteEndpoint {
   label: string;
@@ -149,6 +256,7 @@ export interface RouteState {
   durationMillis: number | null;
   loading: boolean;
   error: string | null;
+  retryNonce: number;
 }
 
 export interface AtlasWorkspaceSnapshot {
@@ -160,6 +268,13 @@ export interface AtlasWorkspaceSnapshot {
   bookmarks: string[];
   importedLayers: SpatialLayer[];
   overlay: GeoreferencedOverlay | null;
+  // Student Companion v2 additions (optional on legacy v1 backups)
+  hostels?: HostelListing[];
+  hostelOverrides?: Record<string, Partial<HostelListing>>;
+  deletedHostelIds?: string[];
+  hostelShortlist?: string[];
+  hostelCompareIds?: string[];
+  preferences?: StudentPreferences;
 }
 
 export interface CategoryMeta {
@@ -290,33 +405,93 @@ export const PROVENANCE_META: Record<
   { label: string; shortLabel: string; description: string; color: string }
 > = {
   verified_google: {
-    label: 'Verified — Google Places',
-    shortLabel: 'Google Verified',
-    description: 'Resolved live from Google Maps Platform Places API.',
+    label: 'Google Places Listing',
+    shortLabel: 'Google Places',
+    description: 'Resolved live from Google Maps Platform Places API (not an official institutional verification).',
     color: '#14532D',
   },
   verified_institutional: {
     label: 'Verified Institutional Record',
     shortLabel: 'Institutional',
-    description: 'Confirmed from public KNUST / AngloGold Ashanti partnership records.',
+    description: 'Documented from public KNUST / AngloGold Ashanti partnership sources.',
     color: '#1E3A5F',
   },
+  verified_property: {
+    label: 'Verified Listing',
+    shortLabel: 'Verified listing',
+    description: 'Property details confirmed directly or through documented verification.',
+    color: '#14532D',
+  },
   osm_live: {
-    label: 'OpenStreetMap Live',
-    shortLabel: 'OSM Live',
-    description: 'Loaded dynamically from OpenStreetMap via Overpass API.',
+    label: 'OpenStreetMap',
+    shortLabel: 'OpenStreetMap',
+    description: 'Mapped feature contributed by OpenStreetMap contributors via Overpass API.',
     color: '#0F766E',
   },
   provisional: {
-    label: 'Provisional Entry',
+    label: 'Provisional Lead',
     shortLabel: 'Provisional',
-    description: 'Included as a reference entry pending field verification.',
+    description: 'Reference entry pending field or direct verification.',
     color: '#9A5B25',
   },
   user_added: {
-    label: 'User-Added Marker',
+    label: 'User-Added Data',
     shortLabel: 'User-Added',
-    description: 'Created or positioned locally in this browser workspace.',
+    description: 'Created, imported, or positioned locally in this browser workspace.',
     color: '#5B4B8A',
   },
+};
+
+export const HOSTEL_ROOM_TYPE_LABELS: Record<HostelRoomType, string> = {
+  single: 'Single occupancy',
+  shared_2: '2-in-a-room',
+  shared_3: '3-in-a-room',
+  shared_4_plus: '4+ shared',
+  self_contained: 'Self-contained',
+  other: 'Other configuration',
+};
+
+export const HOSTEL_FACILITY_LABELS: Record<HostelFacility, string> = {
+  water: 'Water supply',
+  electricity: 'Electricity',
+  private_bathroom: 'Private bathroom',
+  shared_bathroom: 'Shared bathroom',
+  kitchen: 'Kitchen',
+  furnishing: 'Furnished',
+  internet: 'Internet / Wi-Fi',
+  security: 'Security',
+  parking: 'Parking',
+  study_room: 'Study space',
+  laundry: 'Laundry area',
+  generator_backup: 'Backup power',
+};
+
+export const HOSTEL_RENT_PERIOD_LABELS: Record<HostelRentPeriod, string> = {
+  per_academic_year: 'per academic year',
+  per_semester: 'per semester',
+  per_month: 'per month',
+};
+
+export const HOSTEL_AVAILABILITY_META: Record<
+  HostelAvailability,
+  { label: string; color: string }
+> = {
+  available: { label: 'Available', color: '#14532D' },
+  limited: { label: 'Limited availability', color: '#9A5B25' },
+  full: { label: 'Fully occupied', color: '#9E2A2B' },
+  unconfirmed: { label: 'Unconfirmed', color: '#56635E' },
+};
+
+export const HOSTEL_VERIFICATION_META: Record<
+  HostelVerificationStatus,
+  { label: string; shortLabel: string; color: string }
+> = {
+  verified: { label: 'Verified listing', shortLabel: 'Verified', color: '#14532D' },
+  awaiting_verification: {
+    label: 'Awaiting verification',
+    shortLabel: 'Awaiting check',
+    color: '#1E3A5F',
+  },
+  provisional: { label: 'Provisional lead', shortLabel: 'Provisional', color: '#9A5B25' },
+  outdated: { label: 'Information outdated', shortLabel: 'Outdated', color: '#9E2A2B' },
 };

@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import {
+  BedDouble,
+  BookOpen,
+  Bookmark,
   ChevronDown,
+  Compass,
   Database,
+  Home,
   List,
   MapPinPlus,
   Navigation,
   Ruler,
   Search,
+  ShoppingBag,
   Wrench,
 } from 'lucide-react';
 import {
@@ -22,33 +28,129 @@ import {
   GeminiProfile,
   GeoJsonFeature,
   GeoreferencedOverlay,
+  HostelListing,
   LatLng,
   LayerGroup,
   MapClickMode,
   PROVENANCE_META,
   RouteState,
   SpatialLayer,
+  StudentRoute,
 } from './types/atlas';
 import {
   BASELINE_INSTITUTIONAL_RECORDS,
   OBUASI_REGIONAL_CAMERA_SEED,
 } from './data/baselineCampus';
+import { BASELINE_HOSTEL_LEADS } from './data/baselineHostels';
+import { GuideLinkAction } from './data/campusGuideContent';
 import { centroidOfGeometry, haversineDistanceMeters, mapOsmTagsToCategory } from './utils/geo';
 import {
+  BackupValidationResult,
+  DEFAULT_STUDENT_PREFERENCES,
+  StorageBackend,
   clearWorkspaceStorage,
   createEmptyWorkspace,
   downloadJsonFile,
   downloadLocationsCsv,
-  loadWorkspaceFromStorage,
-  saveWorkspaceToStorage,
+  loadUiPreferences,
+  loadWorkspace,
+  mergeWorkspaces,
+  saveUiPreferences,
+  saveWorkspace,
+  validateBackupPayload,
 } from './utils/storage';
 import { AtlasMap } from './components/AtlasMap';
 import { DirectoryRail, DirectoryScope } from './components/DirectoryRail';
 import { LocationDossier } from './components/LocationDossier';
 import { SpatialToolsBar } from './components/SpatialToolsBar';
 import { DataStudioDrawer } from './components/DataStudioDrawer';
+import { HomeView } from './components/HomeView';
+import { HostelFinderView } from './components/HostelFinderView';
+import { EssentialsView } from './components/EssentialsView';
+import { CampusGuideView } from './components/CampusGuideView';
+import { SavedView } from './components/SavedView';
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) ?? '';
+
+const VALID_ROUTES: StudentRoute[] = [
+  'home',
+  'explore',
+  'hostels',
+  'essentials',
+  'saved',
+  'guide',
+  'manage',
+];
+
+function resolveInitialRoute(): StudentRoute {
+  if (typeof window === 'undefined') return 'home';
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get('mode');
+  if (mode === 'manage') return 'manage';
+  const hash = window.location.hash.replace(/^#/, '').toLowerCase() as StudentRoute;
+  if (VALID_ROUTES.includes(hash)) return hash;
+  return 'home';
+}
+
+function buildWideAreaOsmLocations(
+  features: GeoJsonFeature[],
+  scope: 'hostels' | 'essentials'
+): CampusLocation[] {
+  const now = new Date().toISOString();
+  const results: CampusLocation[] = [];
+  const seen = new Set<string>();
+
+  for (const f of features) {
+    const center = centroidOfGeometry(f.geometry);
+    if (!center) continue;
+    const props = (f.properties ?? {}) as Record<string, unknown>;
+    const tags = (props.tags ?? {}) as Record<string, string>;
+    const rawName = String(props.name ?? '').trim();
+    const fallbackLabel =
+      scope === 'hostels'
+        ? tags.tourism === 'hostel'
+          ? 'Unnamed Hostel (OSM)'
+          : tags.tourism === 'guest_house'
+          ? 'Unnamed Guest House (OSM)'
+          : 'Accommodation Lead (OSM)'
+        : tags.amenity
+        ? `${tags.amenity.replace(/_/g, ' ')} (OSM)`
+        : tags.shop
+        ? `${tags.shop.replace(/_/g, ' ')} (OSM)`
+        : '';
+    const displayName = rawName || fallbackLabel;
+    if (!displayName) continue;
+
+    const dedupeKey = `${displayName.toLowerCase()}-${center.lat.toFixed(4)}-${center.lng.toFixed(4)}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const facilities: string[] = [];
+    if (tags.amenity) facilities.push(`Amenity: ${tags.amenity.replace(/_/g, ' ')}`);
+    if (tags.shop) facilities.push(`Shop: ${tags.shop.replace(/_/g, ' ')}`);
+    if (tags.tourism) facilities.push(`Tourism: ${tags.tourism.replace(/_/g, ' ')}`);
+
+    results.push({
+      id: `osm-${scope}-${String(f.id ?? dedupeKey)}`,
+      name: displayName,
+      category: scope === 'hostels' ? 'accommodation' : mapOsmTagsToCategory(tags),
+      coordinates: center,
+      geometry: f.geometry,
+      provenance: 'osm_live',
+      description:
+        scope === 'hostels'
+          ? 'Unverified OpenStreetMap accommodation lead within 5 km of campus. Confirm suitability, rent, and availability directly.'
+          : 'Local student service retrieved from OpenStreetMap within 5 km of campus.',
+      facilities,
+      openingHours: tags.opening_hours,
+      sourceRef: `OpenStreetMap (${String(props.osmId ?? f.id ?? 'live')})`,
+      rawProperties: tags,
+      updatedAt: now,
+    });
+  }
+
+  return results;
+}
 
 interface Toast {
   id: number;
@@ -172,10 +274,17 @@ export default function App() {
   // Quota exceeded state (Demo Key Tier 1 & Tier 2)
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
-  // Persisted workspace state
-  const [workspace, setWorkspace] = useState<AtlasWorkspaceSnapshot>(() =>
-    loadWorkspaceFromStorage()
-  );
+  // Persisted workspace state (hydrated asynchronously from IndexedDB)
+  const [workspace, setWorkspace] = useState<AtlasWorkspaceSnapshot>(() => createEmptyWorkspace());
+  const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
+  const [storageBackend, setStorageBackend] = useState<StorageBackend>('indexeddb');
+  const [persistenceError, setPersistenceError] = useState<string | null>(null);
+  const [pendingBackup, setPendingBackup] = useState<BackupValidationResult | null>(null);
+
+  // Primary Student Companion route (separate from Maintainer Workspace `manage`)
+  const [activeRoute, setActiveRoute] = useState<StudentRoute>(() => resolveInitialRoute());
+  const [hostelInitialSearch, setHostelInitialSearch] = useState<string>('');
+  const [hostelInitialSelectedId, setHostelInitialSelectedId] = useState<string | null>(null);
 
   // Dynamic live data sources
   const [campusAnchor, setCampusAnchor] = useState<CampusLocation | null>(null);
@@ -186,15 +295,33 @@ export default function App() {
   const [osmError, setOsmError] = useState<string | null>(null);
   const [osmFeatureCount, setOsmFeatureCount] = useState(0);
   const [osmLastSynced, setOsmLastSynced] = useState<string | null>(null);
+  const [osmStaleFallback, setOsmStaleFallback] = useState(false);
 
-  // UI visibility & layout
+  // Wide-area 5 km OSM discovery feeds (Hostel Finder leads & Student Essentials)
+  const [osmHostelLeads, setOsmHostelLeads] = useState<CampusLocation[]>([]);
+  const [osmHostelLeadsLoading, setOsmHostelLeadsLoading] = useState(false);
+  const [osmHostelLeadsError, setOsmHostelLeadsError] = useState<string | null>(null);
+  const [osmHostelLeadsStale, setOsmHostelLeadsStale] = useState(false);
+
+  const [osmEssentials, setOsmEssentials] = useState<CampusLocation[]>([]);
+  const [osmEssentialsLoading, setOsmEssentialsLoading] = useState(false);
+  const [osmEssentialsError, setOsmEssentialsError] = useState<string | null>(null);
+  const [osmEssentialsStale, setOsmEssentialsStale] = useState(false);
+
+  // UI visibility & persisted lightweight preferences
+  const [initialPrefs] = useState(() => loadUiPreferences());
   const [directoryOpen, setDirectoryOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
-  const [dataStudioOpen, setDataStudioOpen] = useState(false);
+  const [dataStudioOpen, setDataStudioOpen] = useState(
+    () => resolveInitialRoute() === 'manage'
+  );
   const [dataStudioTab, setDataStudioTab] = useState<DataStudioTab>('markers');
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
-  const [basemapMode, setBasemapMode] = useState<BasemapMode>('atlas');
+  const [basemapMode, setBasemapMode] = useState<BasemapMode>(initialPrefs.defaultBasemap);
+  const [hostelViewMode, setHostelViewMode] = useState<'list' | 'map'>(
+    initialPrefs.preferredHostelView
+  );
   const [calibrationActive, setCalibrationActive] = useState(false);
 
   // Filters & selection
@@ -227,6 +354,7 @@ export default function App() {
     durationMillis: null,
     loading: false,
     error: null,
+    retryNonce: 0,
   });
 
   // Camera & Places search triggers
@@ -271,17 +399,85 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', handler);
   }, []);
 
-  // Persist workspace to localStorage whenever modified
+  // Hydrate workspace asynchronously from IndexedDB (migrates legacy localStorage non-destructively)
   useEffect(() => {
-    saveWorkspaceToStorage(workspace);
-  }, [workspace]);
+    let cancelled = false;
+    loadWorkspace().then((res) => {
+      if (cancelled) return;
+      setWorkspace(res.snapshot);
+      if (res.snapshot.preferences) {
+        setBasemapMode(res.snapshot.preferences.defaultBasemap);
+        setHostelViewMode(res.snapshot.preferences.preferredHostelView);
+      }
+      setStorageBackend(res.backend);
+      setWorkspaceHydrated(true);
+      if (res.migratedFromLocalStorage) {
+        notify('Migrated saved browser workspace to IndexedDB for higher capacity.', 'info');
+      } else if (res.warning) {
+        notify(res.warning, 'info');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [notify]);
+
+  // Sync browser hash navigation (supports #manage and Back/Forward)
+  useEffect(() => {
+    const onHashChange = () => {
+      const next = resolveInitialRoute();
+      setActiveRoute(next);
+      if (next === 'manage') {
+        setDataStudioOpen(true);
+      } else {
+        setDataStudioOpen(false);
+        setCalibrationActive(false);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // Persist lightweight UI preferences to localStorage
+  useEffect(() => {
+    saveUiPreferences({
+      preferredHostelView: hostelViewMode,
+      defaultBasemap: basemapMode,
+      osmSearchRadiusMeters:
+        workspace.preferences?.osmSearchRadiusMeters ??
+        DEFAULT_STUDENT_PREFERENCES.osmSearchRadiusMeters,
+    });
+  }, [hostelViewMode, basemapMode, workspace.preferences?.osmSearchRadiusMeters]);
+
+  // Explicit save helper that surfaces storage failures honestly
+  const persistWorkspace = useCallback(async (snapshot: AtlasWorkspaceSnapshot) => {
+    const res = await saveWorkspace(snapshot);
+    setStorageBackend(res.backend);
+    if (res.ok) {
+      setPersistenceError(null);
+    } else {
+      setPersistenceError(res.error || 'Unable to save workspace locally.');
+    }
+    return res;
+  }, []);
+
+  // Debounced persistence ONLY after initial hydration completes (prevents overwriting existing data)
+  useEffect(() => {
+    if (!workspaceHydrated) return;
+    const timer = window.setTimeout(() => {
+      void persistWorkspace(workspace);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [workspace, workspaceHydrated, persistWorkspace]);
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setToolsMenuOpen(false);
-        if (clickMode !== 'inspect') {
+        if (pendingBackup) {
+          setPendingBackup(null);
+        } else if (clickMode !== 'inspect') {
           setClickMode('inspect');
           setRepositionTargetId(null);
         } else if (dataStudioOpen) {
@@ -294,7 +490,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [clickMode, dataStudioOpen]);
+  }, [clickMode, dataStudioOpen, pendingBackup]);
 
   // Fetch live OpenStreetMap features around resolved campus center
   const fetchOsmCampusData = useCallback(
@@ -318,9 +514,14 @@ export default function App() {
         setOsmLayers(layers);
         setOsmLocations(locations);
         setOsmFeatureCount(rawFeatures.length);
+        setOsmStaleFallback(Boolean(data.staleFallback));
         setOsmLastSynced(typeof data.fetchedAt === 'string' ? data.fetchedAt : new Date().toISOString());
         if (forceRefresh) {
-          notify(`Synced ${rawFeatures.length} live OpenStreetMap features.`, 'success');
+          if (data.staleFallback) {
+            notify('Overpass API busy — showing cached OpenStreetMap features.', 'info');
+          } else {
+            notify(`Synced ${rawFeatures.length} OpenStreetMap features.`, 'success');
+          }
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'OpenStreetMap sync failed.';
@@ -334,6 +535,94 @@ export default function App() {
     },
     [notify]
   );
+
+  // Wide-area 5 km OSM accommodation leads scanner
+  const fetchOsmHostelLeads = useCallback(
+    async (forceRefresh = true) => {
+      const coord = campusAnchor?.coordinates ?? OBUASI_REGIONAL_CAMERA_SEED;
+      setOsmHostelLeadsLoading(true);
+      setOsmHostelLeadsError(null);
+      try {
+        const res = await fetch(
+          `/api/osm/campus?lat=${encodeURIComponent(coord.lat)}&lng=${encodeURIComponent(coord.lng)}&radius=5000&scope=hostels${forceRefresh ? '&refresh=1' : ''}`
+        );
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Unable to scan Obuasi accommodation leads.');
+        const rawFeatures = Array.isArray(data.features) ? (data.features as GeoJsonFeature[]) : [];
+        const leads = buildWideAreaOsmLocations(rawFeatures, 'hostels');
+        setOsmHostelLeads(leads);
+        setOsmHostelLeadsStale(Boolean(data.staleFallback));
+        notify(
+          leads.length > 0
+            ? `Found ${leads.length} unverified OSM accommodation lead(s) within 5 km.`
+            : 'No OSM accommodation leads returned within 5 km.',
+          'info'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'OSM accommodation scan failed.';
+        setOsmHostelLeadsError(msg);
+        notify(msg, 'error');
+      } finally {
+        setOsmHostelLeadsLoading(false);
+      }
+    },
+    [campusAnchor?.coordinates, notify]
+  );
+
+  // Wide-area 5 km OSM student essentials scanner
+  const fetchOsmEssentials = useCallback(
+    async (forceRefresh = true) => {
+      const coord = campusAnchor?.coordinates ?? OBUASI_REGIONAL_CAMERA_SEED;
+      setOsmEssentialsLoading(true);
+      setOsmEssentialsError(null);
+      try {
+        const res = await fetch(
+          `/api/osm/campus?lat=${encodeURIComponent(coord.lat)}&lng=${encodeURIComponent(coord.lng)}&radius=5000&scope=essentials${forceRefresh ? '&refresh=1' : ''}`
+        );
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Unable to scan Obuasi student essentials.');
+        const rawFeatures = Array.isArray(data.features) ? (data.features as GeoJsonFeature[]) : [];
+        const items = buildWideAreaOsmLocations(rawFeatures, 'essentials');
+        setOsmEssentials(items);
+        setOsmEssentialsStale(Boolean(data.staleFallback));
+        if (forceRefresh) {
+          notify(
+            items.length > 0
+              ? `Loaded ${items.length} local services within 5 km of campus.`
+              : 'No OSM services returned within 5 km.',
+            'info'
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'OSM essentials scan failed.';
+        setOsmEssentialsError(msg);
+        if (forceRefresh) notify(msg, 'error');
+      } finally {
+        setOsmEssentialsLoading(false);
+      }
+    },
+    [campusAnchor?.coordinates, notify]
+  );
+
+  // Merge all hostel listings (baseline leads + maintainer additions/overrides - deletions)
+  const allHostels = useMemo<HostelListing[]>(() => {
+    const deleted = new Set(workspace.deletedHostelIds ?? []);
+    const byId: Record<string, HostelListing> = {};
+
+    const add = (h: HostelListing) => {
+      if (deleted.has(h.id)) return;
+      const override = workspace.hostelOverrides?.[h.id];
+      byId[h.id] = override ? { ...h, ...override } : h;
+    };
+
+    BASELINE_HOSTEL_LEADS.forEach(add);
+    (workspace.hostels ?? []).forEach(add);
+
+    return Object.values(byId).sort((a, b) => a.name.localeCompare(b.name));
+  }, [workspace.hostels, workspace.hostelOverrides, workspace.deletedHostelIds]);
+
+  const hostelShortlist = workspace.hostelShortlist ?? [];
+  const hostelCompareIds = workspace.hostelCompareIds ?? [];
 
   // Trigger initial OSM fetch right away around seed or once campus anchor resolves
   useEffect(() => {
@@ -414,14 +703,29 @@ export default function App() {
       });
   }, [allLocations, searchQuery, selectedCategories, scope, workspace.bookmarks, campusAnchor]);
 
-  // Map pins obey both directory filters and map layer group switches
+  // Track how many custom markers belong to each imported layer
+  const layerLocationCounts = useMemo<Record<string, number>>(() => {
+    const counts: Record<string, number> = {};
+    for (const loc of workspace.customLocations) {
+      if (loc.sourceLayerId) {
+        counts[loc.sourceLayerId] = (counts[loc.sourceLayerId] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [workspace.customLocations]);
+
+  // Map pins obey directory filters, layer group switches, AND imported layer visibility toggles
   const visibleMapLocations = useMemo(() => {
+    const hiddenLayerIds = new Set(
+      workspace.importedLayers.filter((l) => !l.visible).map((l) => l.id)
+    );
     return directoryLocations.filter((loc) => {
       if (!loc.coordinates) return false;
+      if (loc.sourceLayerId && hiddenLayerIds.has(loc.sourceLayerId)) return false;
       const group = CATEGORY_META[loc.category].layerGroup;
       return visibleLayerGroups[group];
     });
-  }, [directoryLocations, visibleLayerGroups]);
+  }, [directoryLocations, visibleLayerGroups, workspace.importedLayers]);
 
   const handleCampusAnchorResolved = useCallback(
     (anchor: CampusLocation, extraPlaces: CampusLocation[]) => {
@@ -514,7 +818,12 @@ export default function App() {
               ...prev,
               customLocations: prev.customLocations.map((l) =>
                 l.id === repositionTargetId
-                  ? { ...l, coordinates: coord, updatedAt: new Date().toISOString() }
+                  ? {
+                      ...l,
+                      coordinates: coord,
+                      modifiedFromSource: l.sourceLayerId ? true : l.modifiedFromSource,
+                      updatedAt: new Date().toISOString(),
+                    }
                   : l
               ),
             };
@@ -527,6 +836,7 @@ export default function App() {
                 ...(prev.editedOverrides[repositionTargetId] ?? {}),
                 coordinates: coord,
                 provenance: 'user_added',
+                modifiedFromSource: true,
                 updatedAt: new Date().toISOString(),
               },
             },
@@ -605,7 +915,14 @@ export default function App() {
           return {
             ...prev,
             customLocations: prev.customLocations.map((l) =>
-              l.id === id ? { ...l, coordinates: coord, updatedAt: new Date().toISOString() } : l
+              l.id === id
+                ? {
+                    ...l,
+                    coordinates: coord,
+                    modifiedFromSource: l.sourceLayerId ? true : l.modifiedFromSource,
+                    updatedAt: new Date().toISOString(),
+                  }
+                : l
             ),
           };
         }
@@ -616,6 +933,7 @@ export default function App() {
             [id]: {
               ...(prev.editedOverrides[id] ?? {}),
               coordinates: coord,
+              modifiedFromSource: true,
               updatedAt: new Date().toISOString(),
             },
           },
@@ -669,14 +987,19 @@ export default function App() {
 
   const handleDeleteLocation = useCallback(
     (loc: CampusLocation) => {
-      setWorkspace((prev) => ({
-        ...prev,
-        customLocations: prev.customLocations.filter((l) => l.id !== loc.id),
-        deletedLocationIds: prev.deletedLocationIds.includes(loc.id)
-          ? prev.deletedLocationIds
-          : [...prev.deletedLocationIds, loc.id],
-        bookmarks: prev.bookmarks.filter((b) => b !== loc.id),
-      }));
+      setWorkspace((prev) => {
+        const nextOverrides = { ...prev.editedOverrides };
+        delete nextOverrides[loc.id];
+        return {
+          ...prev,
+          customLocations: prev.customLocations.filter((l) => l.id !== loc.id),
+          editedOverrides: nextOverrides,
+          deletedLocationIds: prev.deletedLocationIds.includes(loc.id)
+            ? prev.deletedLocationIds
+            : [...prev.deletedLocationIds, loc.id],
+          bookmarks: prev.bookmarks.filter((b) => b !== loc.id),
+        };
+      });
       if (selectedLocationId === loc.id) setSelectedLocationId(null);
       notify(`Removed "${loc.name}".`, 'info');
     },
@@ -720,13 +1043,33 @@ export default function App() {
 
   const handleRemoveImportedLayer = useCallback(
     (layerId: string) => {
-      setWorkspace((prev) => ({
-        ...prev,
-        importedLayers: prev.importedLayers.filter((l) => l.id !== layerId),
-      }));
-      notify('Imported layer removed.', 'info');
+      const removedIds = new Set(
+        workspace.customLocations
+          .filter((l) => l.sourceLayerId === layerId)
+          .map((l) => l.id)
+      );
+      setWorkspace((prev) => {
+        const nextOverrides = { ...prev.editedOverrides };
+        removedIds.forEach((id) => delete nextOverrides[id]);
+        return {
+          ...prev,
+          importedLayers: prev.importedLayers.filter((l) => l.id !== layerId),
+          customLocations: prev.customLocations.filter((l) => l.sourceLayerId !== layerId),
+          editedOverrides: nextOverrides,
+          bookmarks: prev.bookmarks.filter((id) => !removedIds.has(id)),
+        };
+      });
+      if (selectedLocationId && removedIds.has(selectedLocationId)) {
+        setSelectedLocationId(null);
+      }
+      notify(
+        removedIds.size > 0
+          ? `Layer removed along with ${removedIds.size} linked marker(s).`
+          : 'Imported layer removed.',
+        'info'
+      );
     },
-    [notify]
+    [workspace.customLocations, selectedLocationId, notify]
   );
 
   const handleUpdateOverlayBounds = useCallback((bounds: GeoreferencedOverlay['bounds']) => {
@@ -865,23 +1208,9 @@ export default function App() {
     async (file: File) => {
       try {
         const text = await file.text();
-        const parsed = JSON.parse(text) as Partial<AtlasWorkspaceSnapshot>;
-        if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.customLocations)) {
-          throw new Error('File does not match the atlas backup JSON format.');
-        }
-        setWorkspace({
-          version: 1,
-          exportedAt: new Date().toISOString(),
-          customLocations: parsed.customLocations,
-          editedOverrides: parsed.editedOverrides ?? {},
-          deletedLocationIds: Array.isArray(parsed.deletedLocationIds)
-            ? parsed.deletedLocationIds
-            : [],
-          bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
-          importedLayers: Array.isArray(parsed.importedLayers) ? parsed.importedLayers : [],
-          overlay: parsed.overlay ?? null,
-        });
-        notify('Restored atlas workspace from backup.', 'success');
+        const parsed = JSON.parse(text) as unknown;
+        const validation = validateBackupPayload(parsed);
+        setPendingBackup(validation);
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Invalid backup JSON file.', 'error');
       }
@@ -889,18 +1218,288 @@ export default function App() {
     [notify]
   );
 
+  const handleConfirmBackupRestore = useCallback(
+    async (mode: 'merge' | 'replace') => {
+      if (!pendingBackup?.valid || !pendingBackup.snapshot) return;
+      const next =
+        mode === 'merge'
+          ? mergeWorkspaces(workspace, pendingBackup.snapshot)
+          : pendingBackup.snapshot;
+      setWorkspace(next);
+      setPendingBackup(null);
+      if (mode === 'replace') {
+        setSelectedLocationId(null);
+        setCalibrationActive(false);
+      }
+      const saveRes = await persistWorkspace(next);
+      if (saveRes.ok) {
+        notify(
+          mode === 'merge'
+            ? 'Merged backup into current workspace.'
+            : 'Replaced workspace from backup.',
+          'success'
+        );
+      } else {
+        notify(`Loaded backup in memory, but save failed: ${saveRes.error ?? 'storage error'}`, 'error');
+      }
+    },
+    [pendingBackup, workspace, persistWorkspace, notify]
+  );
+
   const handleExportCsv = useCallback(() => {
     downloadLocationsCsv('knust-obuasi-locations.csv', allLocations);
     notify('Exported campus directory locations (CSV).', 'success');
   }, [allLocations, notify]);
 
-  const handleResetWorkspace = useCallback(() => {
-    clearWorkspaceStorage();
+  const handleResetWorkspace = useCallback(async () => {
+    await clearWorkspaceStorage();
     setWorkspace(createEmptyWorkspace());
+    setPersistenceError(null);
     setSelectedLocationId(null);
     setCalibrationActive(false);
     notify('Local workspace cleared.', 'info');
   }, [notify]);
+
+  // Hostel CRUD & shortlist/compare handlers
+  const handleSaveHostel = useCallback(
+    (hostel: HostelListing) => {
+      setWorkspace((prev) => {
+        const current = prev.hostels ?? [];
+        const exists = current.some((h) => h.id === hostel.id);
+        const isBaseline = BASELINE_HOSTEL_LEADS.some((b) => b.id === hostel.id);
+        const nextDeleted = (prev.deletedHostelIds ?? []).filter((id) => id !== hostel.id);
+        if (isBaseline && !exists) {
+          return {
+            ...prev,
+            deletedHostelIds: nextDeleted,
+            hostelOverrides: { ...(prev.hostelOverrides ?? {}), [hostel.id]: hostel },
+          };
+        }
+        return {
+          ...prev,
+          deletedHostelIds: nextDeleted,
+          hostels: exists
+            ? current.map((h) => (h.id === hostel.id ? hostel : h))
+            : [hostel, ...current],
+        };
+      });
+      notify(`Saved hostel "${hostel.name}".`, 'success');
+    },
+    [notify]
+  );
+
+  const handleDeleteHostel = useCallback(
+    (id: string) => {
+      setWorkspace((prev) => {
+        const nextOverrides = { ...(prev.hostelOverrides ?? {}) };
+        delete nextOverrides[id];
+        return {
+          ...prev,
+          hostels: (prev.hostels ?? []).filter((h) => h.id !== id),
+          hostelOverrides: nextOverrides,
+          deletedHostelIds: (prev.deletedHostelIds ?? []).includes(id)
+            ? prev.deletedHostelIds
+            : [...(prev.deletedHostelIds ?? []), id],
+          hostelShortlist: (prev.hostelShortlist ?? []).filter((x) => x !== id),
+          hostelCompareIds: (prev.hostelCompareIds ?? []).filter((x) => x !== id),
+        };
+      });
+      notify('Removed hostel listing.', 'info');
+    },
+    [notify]
+  );
+
+  const handleImportHostels = useCallback(
+    (imported: HostelListing[]) => {
+      setWorkspace((prev) => {
+        const byId = new Map<string, HostelListing>();
+        (prev.hostels ?? []).forEach((h) => byId.set(h.id, h));
+        imported.forEach((h) => byId.set(h.id, h));
+        const importedIds = new Set(imported.map((h) => h.id));
+        return {
+          ...prev,
+          hostels: Array.from(byId.values()),
+          deletedHostelIds: (prev.deletedHostelIds ?? []).filter((id) => !importedIds.has(id)),
+        };
+      });
+      notify(`Imported ${imported.length} hostel listing(s).`, 'success');
+    },
+    [notify]
+  );
+
+  const handleToggleHostelShortlist = useCallback((id: string) => {
+    setWorkspace((prev) => {
+      const current = prev.hostelShortlist ?? [];
+      const exists = current.includes(id);
+      return {
+        ...prev,
+        hostelShortlist: exists ? current.filter((x) => x !== id) : [...current, id],
+      };
+    });
+  }, []);
+
+  const handleToggleHostelCompare = useCallback(
+    (id: string) => {
+      setWorkspace((prev) => {
+        const current = prev.hostelCompareIds ?? [];
+        if (current.includes(id)) {
+          return { ...prev, hostelCompareIds: current.filter((x) => x !== id) };
+        }
+        if (current.length >= 3) {
+          notify('You can compare up to 3 hostels at a time.', 'info');
+          return prev;
+        }
+        return { ...prev, hostelCompareIds: [...current, id] };
+      });
+    },
+    [notify]
+  );
+
+  const handleClearHostelCompare = useCallback(() => {
+    setWorkspace((prev) => ({ ...prev, hostelCompareIds: [] }));
+  }, []);
+
+  const handleChangeBasemap = useCallback((mode: BasemapMode) => {
+    setBasemapMode(mode);
+    setWorkspace((prev) => ({
+      ...prev,
+      preferences: {
+        preferredHostelView: prev.preferences?.preferredHostelView ?? 'list',
+        defaultBasemap: mode,
+        osmSearchRadiusMeters:
+          prev.preferences?.osmSearchRadiusMeters ??
+          DEFAULT_STUDENT_PREFERENCES.osmSearchRadiusMeters,
+      },
+    }));
+  }, []);
+
+  const handleChangeHostelViewMode = useCallback((mode: 'list' | 'map') => {
+    setHostelViewMode(mode);
+    setWorkspace((prev) => ({
+      ...prev,
+      preferences: {
+        preferredHostelView: mode,
+        defaultBasemap: prev.preferences?.defaultBasemap ?? 'atlas',
+        osmSearchRadiusMeters:
+          prev.preferences?.osmSearchRadiusMeters ??
+          DEFAULT_STUDENT_PREFERENCES.osmSearchRadiusMeters,
+      },
+    }));
+  }, []);
+
+  // Navigation helper syncing URL hash for smooth student/maintainer transitions
+  const navigateTo = useCallback(
+    (
+      route: StudentRoute,
+      options?: {
+        searchQuery?: string;
+        category?: CampusCategory;
+        locationId?: string;
+        hostelId?: string;
+      }
+    ) => {
+      setActiveRoute(route);
+      setToolsMenuOpen(false);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', route === 'home' ? '#' : `#${route}`);
+      }
+      if (route === 'manage') {
+        setDataStudioOpen(true);
+      } else {
+        setDataStudioOpen(false);
+        setCalibrationActive(false);
+      }
+      if (route === 'hostels') {
+        if (options?.searchQuery !== undefined) setHostelInitialSearch(options.searchQuery);
+        if (options?.hostelId) setHostelInitialSelectedId(options.hostelId);
+      }
+      if (route === 'explore') {
+        if (options?.searchQuery !== undefined) setSearchQuery(options.searchQuery);
+        if (options?.category) setSelectedCategories([options.category]);
+        if (options?.locationId) {
+          setSelectedLocationId(options.locationId);
+          setDossierTab('overview');
+          const target = allLocations.find((l) => l.id === options.locationId);
+          if (target?.coordinates) {
+            setFlyToTarget({ coord: target.coordinates, zoom: 17, nonce: Date.now() });
+          }
+          if (typeof window !== 'undefined' && window.innerWidth < 768) {
+            setDirectoryOpen(false);
+          }
+        }
+      }
+    },
+    [allLocations]
+  );
+
+  const handleOpenExternalPoiOnMap = useCallback(
+    (loc: CampusLocation) => {
+      setGooglePlaces((prev) => {
+        if (prev.some((p) => p.id === loc.id)) return prev;
+        return [...prev, loc];
+      });
+      setActiveRoute('explore');
+      setDataStudioOpen(false);
+      setSelectedLocationId(loc.id);
+      setDossierTab('overview');
+      if (loc.coordinates) {
+        setFlyToTarget({ coord: loc.coordinates, zoom: 17, nonce: Date.now() });
+      }
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        setDirectoryOpen(false);
+      }
+    },
+    []
+  );
+
+  const handleRequestRouteToHostel = useCallback(
+    (hostel: HostelListing, travelMode: 'WALKING' | 'DRIVING') => {
+      if (!hostel.coordinates) return;
+      const origin = campusAnchor?.coordinates
+        ? {
+            label: campusAnchor.name,
+            locationId: campusAnchor.id,
+            coordinates: campusAnchor.coordinates,
+          }
+        : null;
+      setRouteState((prev) => ({
+        ...prev,
+        origin,
+        destination: {
+          label: hostel.name,
+          locationId: hostel.id,
+          coordinates: hostel.coordinates!,
+        },
+        travelMode,
+        error: null,
+        retryNonce: prev.retryNonce + 1,
+      }));
+      setActiveRoute('explore');
+      setDataStudioOpen(false);
+      setFlyToTarget({ coord: hostel.coordinates, zoom: 15, nonce: Date.now() });
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        setDirectoryOpen(false);
+      }
+      if (!origin) {
+        setClickMode('pick_route_start');
+        notify('Select a starting point on the map.', 'info');
+      } else {
+        notify(`Planning ${travelMode === 'WALKING' ? 'walking' : 'driving'} route to ${hostel.name}.`, 'info');
+      }
+    },
+    [campusAnchor, notify]
+  );
+
+  const handleGuideAction = useCallback(
+    (action: GuideLinkAction) => {
+      navigateTo(action.route, {
+        searchQuery: action.searchQuery,
+        category: action.category,
+        locationId: action.locationId,
+      });
+    },
+    [navigateTo]
+  );
 
   return (
     <APIProvider apiKey={MAPS_API_KEY} language="en" region="GH">
@@ -923,380 +1522,711 @@ export default function App() {
           </div>
         )}
 
-        {/* Top Single-Row Bar */}
-        <header className="h-14 px-4 md:px-5 bg-[#FAF9F6] border-b border-[#E2DFD7] flex items-center justify-between gap-4 shrink-0 z-30">
-          {/* Brand zone: single wordmark element */}
+        {/* Top Single-Row Bar (3-Zone Header Contract: Wordmark · 5 Student Nav Links · 1 Action Zone) */}
+        <header className="h-12 md:h-14 px-3.5 md:px-5 bg-[#FAF9F6] border-b border-[#E2DFD7] flex items-center justify-between gap-3 shrink-0 z-30">
+          {/* Zone 1: Brand Wordmark */}
           <a
-            href="#map"
+            href="#home"
             onClick={(e) => {
               e.preventDefault();
-              setFlyToTarget({
-                coord: campusAnchor?.coordinates ?? OBUASI_REGIONAL_CAMERA_SEED,
-                zoom: 16,
-                nonce: Date.now(),
-              });
+              navigateTo('home');
             }}
-            className="text-[17px] md:text-[18px] font-extrabold tracking-tight text-[#14532D] whitespace-nowrap shrink-0"
+            className="text-[15px] md:text-[17px] font-extrabold tracking-tight text-[#14532D] whitespace-nowrap shrink-0"
           >
-            KNUST Obuasi Atlas
+            KNUST Obuasi <span className="hidden sm:inline">Student Map</span>
+            <span className="sm:hidden">Map</span>
           </a>
 
-          {/* Compact desktop search bar */}
-          <div className="hidden lg:flex relative flex-1 max-w-md mx-2">
-            <Search className="w-4 h-4 text-[#56635E] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              ref={topSearchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                if (!directoryOpen && e.target.value.trim()) setDirectoryOpen(true);
-              }}
-              placeholder="Find buildings, faculties, hostels... (/)"
-              className="w-full pl-9 pr-3 py-1.5 text-[13px] bg-white border border-[#E2DFD7] rounded-lg text-[#1C2421] placeholder:text-[#7B8782] focus:outline-none focus:border-[#14532D]"
-            />
-          </div>
+          {/* Zone 2: Primary Student Navigation (Desktop — 5 clean links, zero Data Studio clutter) */}
+          <nav
+            aria-label="Primary student navigation"
+            className="hidden md:flex items-center gap-1 lg:gap-1.5"
+          >
+            {([
+              ['home', 'Home'],
+              ['explore', 'Explore'],
+              ['hostels', 'Hostels'],
+              ['saved', 'Saved'],
+              ['guide', 'Campus Guide'],
+            ] as Array<[StudentRoute, string]>).map(([route, label]) => {
+              const active = activeRoute === route;
+              return (
+                <button
+                  key={route}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => navigateTo(route)}
+                  className={`px-3 py-1.5 rounded-lg text-[13px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#E9F2EC] text-[#14532D]'
+                      : 'text-[#56635E] hover:text-[#1C2421] hover:bg-[#F2F0EA]'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </nav>
 
-          {/* Action controls */}
-          <nav className="flex items-center gap-1.5 md:gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setDirectoryOpen((o) => !o)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
-                directoryOpen
-                  ? 'bg-[#E9F2EC] border-[#BBD6C3] text-[#14532D]'
-                  : 'bg-white border-[#E2DFD7] text-[#1C2421] hover:bg-[#F2F0EA]'
-              }`}
-            >
-              <List className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Directory</span>
-            </button>
+          {/* Zone 3: Single contextual action area */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {activeRoute === 'explore' || activeRoute === 'manage' ? (
+              <>
+                <button
+                  type="button"
+                  aria-expanded={directoryOpen}
+                  onClick={() => {
+                    setDirectoryOpen((o) => {
+                      const next = !o;
+                      if (next && window.innerWidth < 768) {
+                        setDataStudioOpen(false);
+                      }
+                      return next;
+                    });
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                    directoryOpen
+                      ? 'bg-[#E9F2EC] border-[#BBD6C3] text-[#14532D]'
+                      : 'bg-white border-[#E2DFD7] text-[#1C2421] hover:bg-[#F2F0EA]'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Directory</span>
+                </button>
 
-            <div className="relative">
+                <div className="relative">
+                  <button
+                    type="button"
+                    aria-expanded={toolsMenuOpen}
+                    onClick={() => setToolsMenuOpen((o) => !o)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                      toolsMenuOpen || clickMode !== 'inspect'
+                        ? 'bg-[#E6F4F2] border-[#B5DBD6] text-[#0F766E]'
+                        : 'bg-white border-[#E2DFD7] text-[#1C2421] hover:bg-[#F2F0EA]'
+                    }`}
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Tools</span>
+                    <ChevronDown className="w-3 h-3 opacity-70" />
+                  </button>
+
+                  {toolsMenuOpen && (
+                    <div className="absolute right-0 mt-1.5 w-52 bg-white border border-[#E2DFD7] rounded-xl shadow-lg py-1.5 z-50 text-[12.5px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setClickMode('pick_route_start');
+                          notify('Select a start location on the map or directory.', 'info');
+                        }}
+                        className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-[#1C2421] hover:bg-[#F2F0EA] cursor-pointer"
+                      >
+                        <Navigation className="w-4 h-4 text-[#0F766E]" />
+                        <span>Route Planner</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setClickMode('measure');
+                          setMeasurePoints([]);
+                          notify('Click points on the map to measure distance.', 'info');
+                        }}
+                        className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-[#1C2421] hover:bg-[#F2F0EA] cursor-pointer"
+                      >
+                        <Ruler className="w-4 h-4 text-[#B48A3E]" />
+                        <span>Measure Distance</span>
+                      </button>
+                      {activeRoute === 'manage' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setToolsMenuOpen(false);
+                            setEditingLocationId(null);
+                            setClickMode('add_marker');
+                            notify('Click the map to place a custom campus marker.', 'info');
+                          }}
+                          className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-[#1C2421] hover:bg-[#F2F0EA] cursor-pointer"
+                        >
+                          <MapPinPlus className="w-4 h-4 text-[#14532D]" />
+                          <span>Add Custom Marker</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {activeRoute === 'manage' && (
+                  <button
+                    type="button"
+                    aria-expanded={dataStudioOpen}
+                    onClick={() => {
+                      setDataStudioOpen((o) => {
+                        const next = !o;
+                        if (next) {
+                          setSelectedLocationId(null);
+                          setToolsMenuOpen(false);
+                          if (window.innerWidth < 768) {
+                            setDirectoryOpen(false);
+                          }
+                        }
+                        return next;
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-semibold bg-[#14532D] text-[#FAF9F6] hover:bg-[#0F4223] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Data Studio</span>
+                  </button>
+                )}
+              </>
+            ) : (
               <button
                 type="button"
-                onClick={() => setToolsMenuOpen((o) => !o)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
-                  toolsMenuOpen || clickMode !== 'inspect'
-                    ? 'bg-[#E6F4F2] border-[#B5DBD6] text-[#0F766E]'
-                    : 'bg-white border-[#E2DFD7] text-[#1C2421] hover:bg-[#F2F0EA]'
-                }`}
+                onClick={() => navigateTo(activeRoute === 'essentials' ? 'explore' : 'essentials')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-semibold bg-[#14532D] text-[#FAF9F6] hover:bg-[#0F4223] whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Wrench className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Tools</span>
-                <ChevronDown className="w-3 h-3 opacity-70" />
+                {activeRoute === 'essentials' ? (
+                  <>
+                    <Compass className="w-3.5 h-3.5" />
+                    <span>Explore Map</span>
+                  </>
+                ) : (
+                  <>
+                    <ShoppingBag className="w-3.5 h-3.5" />
+                    <span>Essentials</span>
+                  </>
+                )}
               </button>
-
-              {toolsMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-52 bg-white border border-[#E2DFD7] rounded-xl shadow-lg py-1.5 z-50 text-[12.5px]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      setClickMode('pick_route_start');
-                      notify('Select a start location on the map or directory.', 'info');
-                    }}
-                    className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-[#1C2421] hover:bg-[#F2F0EA] cursor-pointer"
-                  >
-                    <Navigation className="w-4 h-4 text-[#0F766E]" />
-                    <span>Route Planner</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      setClickMode('measure');
-                      setMeasurePoints([]);
-                      notify('Click points on the map to measure distance.', 'info');
-                    }}
-                    className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-[#1C2421] hover:bg-[#F2F0EA] cursor-pointer"
-                  >
-                    <Ruler className="w-4 h-4 text-[#B48A3E]" />
-                    <span>Measure Distance</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      setEditingLocationId(null);
-                      setClickMode('add_marker');
-                      notify('Click the map to place a custom campus marker.', 'info');
-                    }}
-                    className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-[#1C2421] hover:bg-[#F2F0EA] cursor-pointer"
-                  >
-                    <MapPinPlus className="w-4 h-4 text-[#14532D]" />
-                    <span>Add Custom Marker</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setDataStudioOpen((o) => !o);
-                if (!dataStudioOpen) {
-                  setSelectedLocationId(null);
-                  setToolsMenuOpen(false);
-                }
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                dataStudioOpen
-                  ? 'bg-[#14532D] text-[#FAF9F6]'
-                  : 'bg-[#14532D] text-[#FAF9F6] hover:bg-[#0F4223]'
-              }`}
-            >
-              <Database className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Data Studio</span>
-            </button>
-          </nav>
-        </header>
-
-        {/* Main Workspace Row */}
-        <main className="relative flex-1 flex overflow-hidden min-h-0">
-          {/* Left Directory Rail */}
-          <DirectoryRail
-            open={directoryOpen}
-            onClose={() => setDirectoryOpen(false)}
-            locations={directoryLocations}
-            allLocationsCount={allLocations.length}
-            selectedLocationId={selectedLocationId}
-            referenceLocation={selectedLocation ?? campusAnchor}
-            bookmarks={workspace.bookmarks}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
-            onSearchGooglePlaces={(q) => setPlacesSearchTrigger({ query: q, nonce: Date.now() })}
-            selectedCategories={selectedCategories}
-            onToggleCategory={(cat) =>
-              setSelectedCategories((prev) =>
-                prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
-              )
-            }
-            onClearCategories={() => setSelectedCategories([])}
-            scope={scope}
-            onChangeScope={setScope}
-            onSelectLocation={handleSelectLocation}
-            onToggleBookmark={handleToggleBookmark}
-            onStartPlaceUnplaced={(id) => {
-              setRepositionTargetId(id);
-              setClickMode('reposition_marker');
-              if (window.innerWidth < 768) setDirectoryOpen(false);
-              notify('Click the map to place this verified location.', 'info');
-            }}
-            osmLoading={osmLoading}
-            osmError={osmError}
-            osmFeatureCount={osmFeatureCount}
-            onRetryOsm={() =>
-              fetchOsmCampusData(campusAnchor?.coordinates ?? OBUASI_REGIONAL_CAMERA_SEED, true)
-            }
-          />
-
-          {/* Central Full-Bleed Map Viewport */}
-          <div className="relative flex-1 h-full min-w-0">
-            <AtlasMap
-              locations={visibleMapLocations}
-              selectedLocationId={selectedLocationId}
-              bookmarks={workspace.bookmarks}
-              spatialLayers={allSpatialLayers}
-              visibleLayerGroups={visibleLayerGroups}
-              onToggleLayerGroup={handleToggleLayerGroup}
-              onToggleSpatialLayer={handleToggleSpatialLayer}
-              basemapMode={basemapMode}
-              onChangeBasemap={setBasemapMode}
-              campusAnchor={campusAnchor}
-              onCampusAnchorResolved={handleCampusAnchorResolved}
-              onSelectLocation={handleSelectLocation}
-              onMapClickCoord={handleMapClickCoord}
-              onMoveUserMarker={handleMoveUserMarker}
-              clickMode={clickMode}
-              routeState={routeState}
-              onRouteSummary={handleRouteSummary}
-              measurePoints={measurePoints}
-              nearbyRadiusMeters={nearbyRadiusMeters}
-              overlay={workspace.overlay}
-              calibrationActive={calibrationActive}
-              onUpdateOverlayBounds={handleUpdateOverlayBounds}
-              flyToTarget={flyToTarget}
-              placesSearchTrigger={placesSearchTrigger}
-              onPlacesSearchResults={handlePlacesSearchResults}
-              onNotify={notify}
-            />
-
-            <SpatialToolsBar
-              clickMode={clickMode}
-              onSetClickMode={(mode) => {
-                setClickMode(mode);
-                if (mode === 'inspect') setRepositionTargetId(null);
-              }}
-              routeState={routeState}
-              onToggleTravelMode={(travelMode) =>
-                setRouteState((prev) => ({ ...prev, travelMode }))
-              }
-              onClearRoute={() =>
-                setRouteState({
-                  origin: null,
-                  destination: null,
-                  travelMode: routeState.travelMode,
-                  distanceMeters: null,
-                  durationMillis: null,
-                  loading: false,
-                  error: null,
-                })
-              }
-              onSwapRouteEndpoints={() =>
-                setRouteState((prev) => ({
-                  ...prev,
-                  origin: prev.destination,
-                  destination: prev.origin,
-                }))
-              }
-              measurePoints={measurePoints}
-              onUndoMeasurePoint={() => setMeasurePoints((prev) => prev.slice(0, -1))}
-              onClearMeasure={() => setMeasurePoints([])}
-            />
-
-            {/* Toast Notification */}
-            {toast && (
-              <div
-                role="status"
-                className={`absolute bottom-6 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-lg shadow-lg text-[12.5px] font-semibold whitespace-nowrap border ${
-                  toast.tone === 'success'
-                    ? 'bg-[#14532D] text-[#FAF9F6] border-[#14532D]'
-                    : toast.tone === 'error'
-                    ? 'bg-[#9E2A2B] text-[#FAF9F6] border-[#9E2A2B]'
-                    : 'bg-[#1C2421] text-[#FAF9F6] border-[#1C2421]'
-                }`}
-              >
-                {toast.message}
-              </div>
             )}
           </div>
+        </header>
 
-          {/* Right Contextual Location Dossier */}
-          {!dataStudioOpen && selectedLocation && (
-            <LocationDossier
-              location={selectedLocation}
-              allLocations={allLocations}
+        {/* Maintainer Workspace separation banner (clear non-auth disclaimer) */}
+        {activeRoute === 'manage' && (
+          <div className="bg-[#F2F0EA] border-b border-[#E2DFD7] px-4 py-1.5 text-[11.5px] text-[#56635E] flex flex-wrap items-center justify-between gap-2 shrink-0 z-20">
+            <span>
+              <strong className="text-[#1C2421]">Maintainer Workspace</strong> — Local workflow separation only (not security authentication). Changes save in this browser.
+            </span>
+            <button
+              type="button"
+              onClick={() => navigateTo('home')}
+              className="font-semibold text-[#14532D] hover:underline cursor-pointer whitespace-nowrap"
+            >
+              Return to Student View
+            </button>
+          </div>
+        )}
+
+        {/* Explicit storage failure banner (never falsely confirm failed saves) */}
+        {persistenceError && (
+          <div
+            role="alert"
+            className="bg-[#FAECEC] border-b border-[#E6C5C5] text-[#9E2A2B] px-4 py-2 text-xs flex items-center justify-center gap-3 shrink-0 z-40"
+          >
+            <span>Local save failed: {persistenceError}</span>
+            <button
+              type="button"
+              onClick={() => void persistWorkspace(workspace)}
+              className="font-semibold underline cursor-pointer shrink-0"
+            >
+              Retry save
+            </button>
+            <button
+              type="button"
+              onClick={handleExportJson}
+              className="font-semibold underline cursor-pointer shrink-0"
+            >
+              Export JSON
+            </button>
+          </div>
+        )}
+
+        {/* Active Experience View */}
+        <main className="relative flex-1 flex overflow-hidden min-h-0">
+          {activeRoute === 'home' && (
+            <HomeView
               campusAnchor={campusAnchor}
-              activeTab={dossierTab}
-              onChangeTab={setDossierTab}
-              isBookmarked={workspace.bookmarks.includes(selectedLocation.id)}
-              onToggleBookmark={() => handleToggleBookmark(selectedLocation.id)}
-              onClose={() => {
-                setSelectedLocationId(null);
-                setNearbyRadiusMeters(null);
+              locations={allLocations}
+              hostels={allHostels}
+              bookmarks={workspace.bookmarks}
+              hostelShortlist={hostelShortlist}
+              onNavigate={(route, options) => navigateTo(route, options)}
+              onSearchGooglePlaces={(q) => {
+                setActiveRoute('explore');
+                setPlacesSearchTrigger({ query: q, nonce: Date.now() });
               }}
-              onSelectNearby={handleSelectLocation}
-              onRouteFrom={(loc) => {
-                if (!loc.coordinates) return;
-                setRouteState((prev) => ({
-                  ...prev,
-                  origin: { label: loc.name, locationId: loc.id, coordinates: loc.coordinates! },
-                }));
-                if (!routeState.destination) {
-                  setClickMode('pick_route_end');
-                  notify('Now pick a destination on the map or directory.', 'info');
-                }
-              }}
-              onRouteTo={(loc) => {
-                if (!loc.coordinates) return;
-                const fallbackOrigin =
-                  !routeState.origin && campusAnchor?.coordinates && campusAnchor.id !== loc.id
-                    ? {
-                        label: campusAnchor.name,
-                        locationId: campusAnchor.id,
-                        coordinates: campusAnchor.coordinates,
-                      }
-                    : routeState.origin;
-                setRouteState((prev) => ({
-                  ...prev,
-                  origin: fallbackOrigin,
-                  destination: { label: loc.name, locationId: loc.id, coordinates: loc.coordinates! },
-                }));
-                if (!fallbackOrigin) {
-                  setClickMode('pick_route_start');
-                  notify('Now select a starting point.', 'info');
-                }
-              }}
-              onMeasureFrom={(loc) => {
-                if (!loc.coordinates) return;
-                setClickMode('measure');
-                setMeasurePoints([loc.coordinates]);
-                notify('Click another point on the map to measure distance.', 'info');
-              }}
-              onSetNearbyRadius={setNearbyRadiusMeters}
-              nearbyRadiusMeters={nearbyRadiusMeters}
-              onEditLocation={(loc) => {
-                setEditingLocationId(loc.id);
-                setDataStudioOpen(true);
-                setDataStudioTab('markers');
-              }}
-              onRepositionLocation={(loc) => {
-                setRepositionTargetId(loc.id);
-                setClickMode('reposition_marker');
-                if (window.innerWidth < 768) setSelectedLocationId(null);
-                notify('Click the map to place this location pin.', 'info');
-              }}
-              onDeleteLocation={handleDeleteLocation}
-              profile={profilesById[selectedLocation.id] ?? null}
-              profileLoading={profileLoadingId === selectedLocation.id}
-              profileError={profileErrorsById[selectedLocation.id] ?? null}
-              onGenerateProfile={() => handleGenerateProfile(selectedLocation)}
-              followUps={followUpsById[selectedLocation.id] ?? []}
-              followUpLoading={followUpLoadingId === selectedLocation.id}
-              onAskFollowUp={(q) => handleAskFollowUp(selectedLocation, q)}
             />
           )}
 
-          {/* Collapsible Data Studio Drawer */}
-          <DataStudioDrawer
-            open={dataStudioOpen}
-            onClose={() => {
-              setDataStudioOpen(false);
-              setCalibrationActive(false);
-            }}
-            activeTab={dataStudioTab}
-            onChangeTab={setDataStudioTab}
-            editingLocation={editingLocation}
-            pickedCoord={pickedCoordForForm}
-            onConsumePickedCoord={() => setPickedCoordForForm(null)}
-            onStartPickMarkerCoord={() => {
-              setClickMode('add_marker');
-              notify('Click anywhere on the map to capture coordinates.', 'info');
-            }}
-            onSaveLocation={handleSaveLocation}
-            onClearEditing={() => setEditingLocationId(null)}
-            importedLayers={workspace.importedLayers}
-            onAddImportedLayer={handleAddImportedLayer}
-            onToggleLayer={handleToggleSpatialLayer}
-            onRemoveLayer={handleRemoveImportedLayer}
-            overlay={workspace.overlay}
-            onSetOverlay={(ov) => setWorkspace((prev) => ({ ...prev, overlay: ov }))}
-            calibrationActive={calibrationActive}
-            onToggleCalibrationActive={setCalibrationActive}
-            onStartPickCorner={(corner) => {
-              setClickMode(corner === 'sw' ? 'calibrate_sw' : 'calibrate_ne');
-              notify(
-                corner === 'sw'
-                  ? 'Click the map to set the South-West corner.'
-                  : 'Click the map to set the North-East corner.',
-                'info'
-              );
-            }}
-            campusAnchorCoord={campusAnchor?.coordinates ?? OBUASI_REGIONAL_CAMERA_SEED}
-            clickMode={clickMode}
-            osmLoading={osmLoading}
-            osmFeatureCount={osmFeatureCount}
-            osmLastSynced={osmLastSynced}
-            onSyncOsm={() =>
-              fetchOsmCampusData(campusAnchor?.coordinates ?? OBUASI_REGIONAL_CAMERA_SEED, true)
-            }
-            onExportJson={handleExportJson}
-            onImportJsonFile={handleImportJsonFile}
-            onExportCsv={handleExportCsv}
-            onResetWorkspace={handleResetWorkspace}
-          />
+          {activeRoute === 'hostels' && (
+            <HostelFinderView
+              campusAnchor={campusAnchor}
+              hostels={allHostels}
+              osmHostelLeads={osmHostelLeads}
+              osmHostelLeadsLoading={osmHostelLeadsLoading}
+              osmHostelLeadsError={osmHostelLeadsError}
+              osmHostelLeadsStale={osmHostelLeadsStale}
+              onLoadOsmHostelLeads={() => void fetchOsmHostelLeads(true)}
+              shortlistIds={hostelShortlist}
+              compareIds={hostelCompareIds}
+              onToggleShortlist={handleToggleHostelShortlist}
+              onToggleCompare={handleToggleHostelCompare}
+              onClearCompare={handleClearHostelCompare}
+              viewMode={hostelViewMode}
+              onChangeViewMode={handleChangeHostelViewMode}
+              initialSearchQuery={hostelInitialSearch}
+              initialSelectedHostelId={hostelInitialSelectedId}
+              onClearInitialSelection={() => setHostelInitialSelectedId(null)}
+              onRequestRouteToHostel={handleRequestRouteToHostel}
+              onOpenLeadOnMap={handleOpenExternalPoiOnMap}
+              basemapMode={basemapMode}
+              onChangeBasemap={handleChangeBasemap}
+              routeState={routeState}
+              onRouteSummary={handleRouteSummary}
+              onNotify={notify}
+            />
+          )}
+
+          {activeRoute === 'essentials' && (
+            <EssentialsView
+              campusAnchor={campusAnchor}
+              locations={allLocations}
+              osmEssentials={osmEssentials}
+              osmEssentialsLoading={osmEssentialsLoading}
+              osmEssentialsError={osmEssentialsError}
+              osmEssentialsStale={osmEssentialsStale}
+              bookmarks={workspace.bookmarks}
+              onRefreshEssentials={() => void fetchOsmEssentials(true)}
+              onToggleBookmark={handleToggleBookmark}
+              onOpenOnMap={handleOpenExternalPoiOnMap}
+              onSearchGooglePlaces={(q) => {
+                setActiveRoute('explore');
+                setPlacesSearchTrigger({ query: q, nonce: Date.now() });
+              }}
+            />
+          )}
+
+          {activeRoute === 'saved' && (
+            <SavedView
+              campusAnchor={campusAnchor}
+              allLocations={[...allLocations, ...osmEssentials, ...osmHostelLeads]}
+              bookmarks={workspace.bookmarks}
+              hostels={allHostels}
+              hostelShortlist={hostelShortlist}
+              hostelCompareIds={hostelCompareIds}
+              onToggleBookmark={handleToggleBookmark}
+              onToggleHostelShortlist={handleToggleHostelShortlist}
+              onToggleCompare={handleToggleHostelCompare}
+              onOpenLocation={(id) => navigateTo('explore', { locationId: id })}
+              onOpenHostel={(id) => navigateTo('hostels', { hostelId: id })}
+              onNavigate={(route) => navigateTo(route)}
+              onExportBackup={handleExportJson}
+              onImportBackup={(file) => void handleImportJsonFile(file)}
+            />
+          )}
+
+          {activeRoute === 'guide' && <CampusGuideView onAction={handleGuideAction} />}
+
+          {(activeRoute === 'explore' || activeRoute === 'manage') && (
+            <>
+              {/* Left Directory Rail */}
+              <DirectoryRail
+                open={directoryOpen}
+                onClose={() => setDirectoryOpen(false)}
+                locations={directoryLocations}
+                allLocationsCount={allLocations.length}
+                selectedLocationId={selectedLocationId}
+                referenceLocation={selectedLocation ?? campusAnchor}
+                bookmarks={workspace.bookmarks}
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                onSearchGooglePlaces={(q) => setPlacesSearchTrigger({ query: q, nonce: Date.now() })}
+                selectedCategories={selectedCategories}
+                onToggleCategory={(cat) =>
+                  setSelectedCategories((prev) =>
+                    prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+                  )
+                }
+                onClearCategories={() => setSelectedCategories([])}
+                scope={scope}
+                onChangeScope={setScope}
+                onSelectLocation={handleSelectLocation}
+                onToggleBookmark={handleToggleBookmark}
+                onStartPlaceUnplaced={(id) => {
+                  setRepositionTargetId(id);
+                  setClickMode('reposition_marker');
+                  if (window.innerWidth < 768) setDirectoryOpen(false);
+                  notify('Click the map to place this verified location.', 'info');
+                }}
+                osmLoading={osmLoading}
+                osmError={osmError}
+                osmFeatureCount={osmFeatureCount}
+                osmStaleFallback={osmStaleFallback}
+                onRetryOsm={() =>
+                  fetchOsmCampusData(campusAnchor?.coordinates ?? OBUASI_REGIONAL_CAMERA_SEED, true)
+                }
+                showMaintainerActions={activeRoute === 'manage'}
+              />
+
+              {/* Central Full-Bleed Map Viewport */}
+              <div className="relative flex-1 h-full min-w-0">
+                <AtlasMap
+                  locations={visibleMapLocations}
+                  selectedLocationId={selectedLocationId}
+                  bookmarks={workspace.bookmarks}
+                  spatialLayers={allSpatialLayers}
+                  visibleLayerGroups={visibleLayerGroups}
+                  onToggleLayerGroup={handleToggleLayerGroup}
+                  onToggleSpatialLayer={handleToggleSpatialLayer}
+                  basemapMode={basemapMode}
+                  onChangeBasemap={handleChangeBasemap}
+                  campusAnchor={campusAnchor}
+                  onCampusAnchorResolved={handleCampusAnchorResolved}
+                  onSelectLocation={handleSelectLocation}
+                  onMapClickCoord={handleMapClickCoord}
+                  onMoveUserMarker={handleMoveUserMarker}
+                  clickMode={clickMode}
+                  routeState={routeState}
+                  onRouteSummary={handleRouteSummary}
+                  measurePoints={measurePoints}
+                  nearbyRadiusMeters={nearbyRadiusMeters}
+                  overlay={workspace.overlay}
+                  calibrationActive={calibrationActive}
+                  onUpdateOverlayBounds={handleUpdateOverlayBounds}
+                  flyToTarget={flyToTarget}
+                  placesSearchTrigger={placesSearchTrigger}
+                  onPlacesSearchResults={handlePlacesSearchResults}
+                  onNotify={notify}
+                />
+
+                <SpatialToolsBar
+                  clickMode={clickMode}
+                  onSetClickMode={(mode) => {
+                    setClickMode(mode);
+                    if (mode === 'inspect') setRepositionTargetId(null);
+                  }}
+                  routeState={routeState}
+                  onToggleTravelMode={(travelMode) =>
+                    setRouteState((prev) => ({ ...prev, travelMode }))
+                  }
+                  onClearRoute={() =>
+                    setRouteState({
+                      origin: null,
+                      destination: null,
+                      travelMode: routeState.travelMode,
+                      distanceMeters: null,
+                      durationMillis: null,
+                      loading: false,
+                      error: null,
+                      retryNonce: 0,
+                    })
+                  }
+                  onSwapRouteEndpoints={() =>
+                    setRouteState((prev) => ({
+                      ...prev,
+                      origin: prev.destination,
+                      destination: prev.origin,
+                    }))
+                  }
+                  onRetryRoute={() =>
+                    setRouteState((prev) => ({
+                      ...prev,
+                      error: null,
+                      retryNonce: prev.retryNonce + 1,
+                    }))
+                  }
+                  measurePoints={measurePoints}
+                  onUndoMeasurePoint={() => setMeasurePoints((prev) => prev.slice(0, -1))}
+                  onClearMeasure={() => setMeasurePoints([])}
+                />
+              </div>
+
+              {/* Right Contextual Location Dossier */}
+              {!dataStudioOpen && selectedLocation && (
+                <LocationDossier
+                  location={selectedLocation}
+                  allLocations={allLocations}
+                  campusAnchor={campusAnchor}
+                  activeTab={dossierTab}
+                  onChangeTab={setDossierTab}
+                  isBookmarked={workspace.bookmarks.includes(selectedLocation.id)}
+                  onToggleBookmark={() => handleToggleBookmark(selectedLocation.id)}
+                  onClose={() => {
+                    setSelectedLocationId(null);
+                    setNearbyRadiusMeters(null);
+                  }}
+                  onSelectNearby={handleSelectLocation}
+                  onRouteFrom={(loc) => {
+                    if (!loc.coordinates) return;
+                    setRouteState((prev) => ({
+                      ...prev,
+                      origin: { label: loc.name, locationId: loc.id, coordinates: loc.coordinates! },
+                    }));
+                    if (!routeState.destination) {
+                      setClickMode('pick_route_end');
+                      notify('Now pick a destination on the map or directory.', 'info');
+                    }
+                  }}
+                  onRouteTo={(loc) => {
+                    if (!loc.coordinates) return;
+                    const fallbackOrigin =
+                      !routeState.origin && campusAnchor?.coordinates && campusAnchor.id !== loc.id
+                        ? {
+                            label: campusAnchor.name,
+                            locationId: campusAnchor.id,
+                            coordinates: campusAnchor.coordinates,
+                          }
+                        : routeState.origin;
+                    setRouteState((prev) => ({
+                      ...prev,
+                      origin: fallbackOrigin,
+                      destination: { label: loc.name, locationId: loc.id, coordinates: loc.coordinates! },
+                    }));
+                    if (!fallbackOrigin) {
+                      setClickMode('pick_route_start');
+                      notify('Now select a starting point.', 'info');
+                    }
+                  }}
+                  onMeasureFrom={(loc) => {
+                    if (!loc.coordinates) return;
+                    setClickMode('measure');
+                    setMeasurePoints([loc.coordinates]);
+                    notify('Click another point on the map to measure distance.', 'info');
+                  }}
+                  onSetNearbyRadius={setNearbyRadiusMeters}
+                  nearbyRadiusMeters={nearbyRadiusMeters}
+                  onEditLocation={(loc) => {
+                    setEditingLocationId(loc.id);
+                    setDataStudioOpen(true);
+                    setDataStudioTab('markers');
+                  }}
+                  onRepositionLocation={(loc) => {
+                    setRepositionTargetId(loc.id);
+                    setClickMode('reposition_marker');
+                    if (window.innerWidth < 768) setSelectedLocationId(null);
+                    notify('Click the map to place this location pin.', 'info');
+                  }}
+                  onDeleteLocation={handleDeleteLocation}
+                  profile={profilesById[selectedLocation.id] ?? null}
+                  profileLoading={profileLoadingId === selectedLocation.id}
+                  profileError={profileErrorsById[selectedLocation.id] ?? null}
+                  onGenerateProfile={() => handleGenerateProfile(selectedLocation)}
+                  followUps={followUpsById[selectedLocation.id] ?? []}
+                  followUpLoading={followUpLoadingId === selectedLocation.id}
+                  onAskFollowUp={(q) => handleAskFollowUp(selectedLocation, q)}
+                  showMaintainerActions={activeRoute === 'manage'}
+                />
+              )}
+
+              {/* Collapsible Data Studio Drawer (Maintainer Workspace only) */}
+              {activeRoute === 'manage' && (
+                <DataStudioDrawer
+                  open={dataStudioOpen}
+                  onClose={() => {
+                    setDataStudioOpen(false);
+                    setCalibrationActive(false);
+                  }}
+                  activeTab={dataStudioTab}
+                  onChangeTab={setDataStudioTab}
+                  editingLocation={editingLocation}
+                  pickedCoord={pickedCoordForForm}
+                  onConsumePickedCoord={() => setPickedCoordForForm(null)}
+                  onStartPickMarkerCoord={() => {
+                    setClickMode('add_marker');
+                    notify('Click anywhere on the map to capture coordinates.', 'info');
+                  }}
+                  onSaveLocation={handleSaveLocation}
+                  onClearEditing={() => setEditingLocationId(null)}
+                  importedLayers={workspace.importedLayers}
+                  layerLocationCounts={layerLocationCounts}
+                  onAddImportedLayer={handleAddImportedLayer}
+                  onToggleLayer={handleToggleSpatialLayer}
+                  onRemoveLayer={handleRemoveImportedLayer}
+                  overlay={workspace.overlay}
+                  onSetOverlay={(ov) => setWorkspace((prev) => ({ ...prev, overlay: ov }))}
+                  calibrationActive={calibrationActive}
+                  onToggleCalibrationActive={setCalibrationActive}
+                  onStartPickCorner={(corner) => {
+                    setClickMode(corner === 'sw' ? 'calibrate_sw' : 'calibrate_ne');
+                    notify(
+                      corner === 'sw'
+                        ? 'Click the map to set the South-West corner.'
+                        : 'Click the map to set the North-East corner.',
+                      'info'
+                    );
+                  }}
+                  campusAnchorCoord={campusAnchor?.coordinates ?? OBUASI_REGIONAL_CAMERA_SEED}
+                  clickMode={clickMode}
+                  osmLoading={osmLoading}
+                  osmFeatureCount={osmFeatureCount}
+                  osmLastSynced={osmLastSynced}
+                  osmStaleFallback={osmStaleFallback}
+                  onSyncOsm={() =>
+                    fetchOsmCampusData(campusAnchor?.coordinates ?? OBUASI_REGIONAL_CAMERA_SEED, true)
+                  }
+                  storageBackend={storageBackend}
+                  persistenceError={persistenceError}
+                  onRetryPersist={() => void persistWorkspace(workspace)}
+                  onExportJson={handleExportJson}
+                  onImportJsonFile={handleImportJsonFile}
+                  onExportCsv={handleExportCsv}
+                  onResetWorkspace={() => void handleResetWorkspace()}
+                  hostels={allHostels}
+                  onSaveHostel={handleSaveHostel}
+                  onDeleteHostel={handleDeleteHostel}
+                  onImportHostels={handleImportHostels}
+                />
+              )}
+            </>
+          )}
         </main>
+
+        {/* Mobile Bottom Tab Bar (5 Student Destinations — h-14, only below md breakpoint) */}
+        <nav
+          aria-label="Mobile student navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 h-14 bg-[#FAF9F6] border-t border-[#E2DFD7] grid grid-cols-5 z-30 shrink-0"
+        >
+          {([
+            ['home', 'Home', Home],
+            ['explore', 'Explore', Compass],
+            ['hostels', 'Hostels', BedDouble],
+            ['saved', 'Saved', Bookmark],
+            ['guide', 'Guide', BookOpen],
+          ] as Array<[StudentRoute, string, typeof Home]>).map(([route, label, Icon]) => {
+            const active = activeRoute === route;
+            return (
+              <button
+                key={route}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => navigateTo(route)}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold cursor-pointer ${
+                  active ? 'text-[#14532D]' : 'text-[#56635E]'
+                }`}
+              >
+                <Icon className="w-4 h-4" strokeWidth={active ? 2.25 : 1.75} />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Global Toast Notification (visible across all student & maintainer views) */}
+        {toast && (
+          <div
+            role="status"
+            className={`fixed bottom-16 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg shadow-lg text-[12.5px] font-semibold whitespace-nowrap border ${
+              toast.tone === 'success'
+                ? 'bg-[#14532D] text-[#FAF9F6] border-[#14532D]'
+                : toast.tone === 'error'
+                ? 'bg-[#9E2A2B] text-[#FAF9F6] border-[#9E2A2B]'
+                : 'bg-[#1C2421] text-[#FAF9F6] border-[#1C2421]'
+            }`}
+          >
+            {toast.message}
+          </div>
+        )}
+
+        {/* Backup Import Validation & Replace-vs-Merge Modal */}
+        {pendingBackup && (
+          <div
+            className="fixed inset-0 z-50 bg-[#1C2421]/45 flex items-center justify-center p-4"
+            onClick={() => setPendingBackup(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Review atlas backup import"
+              className="w-full max-w-md bg-[#FAF9F6] border border-[#E2DFD7] rounded-xl shadow-2xl p-5 space-y-3.5 text-[13px]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div>
+                <h2 className="text-[16px] font-bold text-[#1C2421]">
+                  {pendingBackup.valid ? 'Review Backup Restore' : 'Backup Validation Failed'}
+                </h2>
+                <p className="text-[12px] text-[#56635E] mt-0.5">
+                  {pendingBackup.valid
+                    ? 'Choose whether to merge this backup into your current workspace or replace existing data.'
+                    : 'This JSON file could not be restored due to schema errors.'}
+                </p>
+              </div>
+
+              {pendingBackup.valid && (
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 py-2.5 border-t border-b border-[#E2DFD7] text-[12px]">
+                  <div className="flex justify-between">
+                    <dt className="text-[#56635E]">Custom markers</dt>
+                    <dd className="font-mono font-semibold text-[#1C2421]">
+                      {pendingBackup.stats.customLocations}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="text-[#56635E]">GIS layers</dt>
+                    <dd className="font-mono font-semibold text-[#1C2421]">
+                      {pendingBackup.stats.importedLayers}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="text-[#56635E]">Bookmarks</dt>
+                    <dd className="font-mono font-semibold text-[#1C2421]">
+                      {pendingBackup.stats.bookmarks}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="text-[#56635E]">Map overlay</dt>
+                    <dd className="font-mono font-semibold text-[#1C2421]">
+                      {pendingBackup.stats.hasOverlay ? 'Yes' : 'No'}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+
+              {pendingBackup.errors.length > 0 && (
+                <ul className="list-disc pl-5 text-[12px] text-[#9E2A2B] space-y-1 bg-[#FAECEC] border border-[#E6C5C5] rounded-lg p-3">
+                  {pendingBackup.errors.map((err, i) => (
+                    <li key={i}>{err}</li>
+                  ))}
+                </ul>
+              )}
+
+              {pendingBackup.warnings.length > 0 && (
+                <ul className="list-disc pl-5 text-[11.5px] text-[#6E521C] space-y-0.5 bg-[#F7F1E3] border border-[#E5D6B2] rounded-lg p-3 max-h-28 overflow-y-auto atlas-scroll">
+                  {pendingBackup.warnings.slice(0, 8).map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingBackup(null)}
+                  className="px-3.5 py-2 rounded-lg border border-[#E2DFD7] bg-white text-[#56635E] text-[12.5px] font-semibold hover:bg-[#F2F0EA] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                {pendingBackup.valid && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmBackupRestore('merge')}
+                      className="px-3.5 py-2 rounded-lg bg-[#0F766E] text-white text-[12.5px] font-semibold hover:bg-[#0B5D57] cursor-pointer"
+                    >
+                      Merge into Current
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmBackupRestore('replace')}
+                      className="px-3.5 py-2 rounded-lg bg-[#14532D] text-white text-[12.5px] font-semibold hover:bg-[#0F4223] cursor-pointer"
+                    >
+                      Replace Workspace
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </APIProvider>
   );

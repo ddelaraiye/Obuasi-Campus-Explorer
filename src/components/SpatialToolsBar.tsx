@@ -18,6 +18,7 @@ interface SpatialToolsBarProps {
   onToggleTravelMode: (mode: 'WALKING' | 'DRIVING') => void;
   onClearRoute: () => void;
   onSwapRouteEndpoints: () => void;
+  onRetryRoute: () => void;
   measurePoints: LatLng[];
   onUndoMeasurePoint: () => void;
   onClearMeasure: () => void;
@@ -30,6 +31,7 @@ export function SpatialToolsBar({
   onToggleTravelMode,
   onClearRoute,
   onSwapRouteEndpoints,
+  onRetryRoute,
   measurePoints,
   onUndoMeasurePoint,
   onClearMeasure,
@@ -126,6 +128,7 @@ export function SpatialToolsBar({
             <div className="flex items-center gap-1 p-0.5 bg-[#F2F0EA] rounded-md">
               <button
                 type="button"
+                aria-pressed={routeState.travelMode === 'WALKING'}
                 onClick={() => onToggleTravelMode('WALKING')}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
                   routeState.travelMode === 'WALKING'
@@ -138,6 +141,7 @@ export function SpatialToolsBar({
               </button>
               <button
                 type="button"
+                aria-pressed={routeState.travelMode === 'DRIVING'}
                 onClick={() => onToggleTravelMode('DRIVING')}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
                   routeState.travelMode === 'DRIVING'
@@ -167,7 +171,18 @@ export function SpatialToolsBar({
             </div>
           )}
           {routeState.error && (
-            <div className="text-[11.5px] text-[#9E2A2B] pt-1">{routeState.error}</div>
+            <div className="flex items-start justify-between gap-2 text-[11.5px] text-[#9E2A2B] pt-1">
+              <span>{routeState.error}</span>
+              {routeState.origin && routeState.destination && (
+                <button
+                  type="button"
+                  onClick={onRetryRoute}
+                  className="font-semibold underline hover:opacity-80 shrink-0 cursor-pointer"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
           )}
           {routeState.distanceMeters !== null && !routeState.loading && (
             <div className="flex items-center justify-between pt-1.5 border-t border-[#E2DFD7] font-mono font-tabular">

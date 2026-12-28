@@ -41,7 +41,9 @@ interface DirectoryRailProps {
   osmLoading: boolean;
   osmError: string | null;
   osmFeatureCount: number;
+  osmStaleFallback?: boolean;
   onRetryOsm: () => void;
+  showMaintainerActions?: boolean;
 }
 
 export function DirectoryRail({
@@ -66,7 +68,9 @@ export function DirectoryRail({
   osmLoading,
   osmError,
   osmFeatureCount,
+  osmStaleFallback,
   onRetryOsm,
+  showMaintainerActions = false,
 }: DirectoryRailProps) {
   const bookmarkSet = useMemo(() => new Set(bookmarks), [bookmarks]);
   const selectedCatSet = useMemo(() => new Set(selectedCategories), [selectedCategories]);
@@ -218,7 +222,8 @@ export function DirectoryRail({
           ) : (
             <>
               <span className="font-tabular">
-                {osmFeatureCount} live OSM features loaded
+                {osmFeatureCount}{' '}
+                {osmStaleFallback ? 'cached OSM features (Overpass busy)' : 'OSM features loaded'}
               </span>
               <button
                 type="button"
@@ -330,17 +335,19 @@ export function DirectoryRail({
                     {!loc.coordinates && (
                       <div className="mt-1.5 flex items-center justify-between text-[11px]">
                         <span className="text-[#9A5B25]">Coordinates pending verification</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onStartPlaceUnplaced(loc.id);
-                          }}
-                          className="inline-flex items-center gap-1 font-semibold text-[#14532D] hover:underline cursor-pointer"
-                        >
-                          <MapPin className="w-3 h-3" />
-                          <span>Place pin</span>
-                        </button>
+                        {showMaintainerActions && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onStartPlaceUnplaced(loc.id);
+                            }}
+                            className="inline-flex items-center gap-1 font-semibold text-[#14532D] hover:underline cursor-pointer"
+                          >
+                            <MapPin className="w-3 h-3" />
+                            <span>Place pin</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

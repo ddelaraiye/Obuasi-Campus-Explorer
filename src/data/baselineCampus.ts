@@ -3,8 +3,8 @@ import { CampusLocation, LatLng } from '../types/atlas';
 /**
  * Regional map seed for Obuasi, Ashanti Region, Ghana (approximate municipal zone).
  * Immediately upon load, the app queries Google Places API (New) `Place.searchByText`
- * for "KNUST Obuasi Campus, Obuasi, Ghana" and snaps the map camera and OpenStreetMap
- * Overpass query to the live verified campus anchor.
+ * for "KNUST Obuasi Campus, Obuasi, Ghana", validates candidates, and snaps the camera
+ * and OpenStreetMap Overpass query to the resolved campus anchor.
  */
 export const OBUASI_REGIONAL_CAMERA_SEED: LatLng = {
   lat: 6.2022,
@@ -19,9 +19,9 @@ export const VERIFIED_CAMPUS_FACTS = {
   location: 'Obuasi, Ashanti Region, Ghana',
   established: '2019 / 2020',
   siteHistory:
-    'Established through a partnership among KNUST, AngloGold Ashanti Ghana, the Obuasi Municipal Assembly, and traditional leaders on the repurposed former AngloGold Ashanti Northern Mines enclave (Old AGC).',
+    'Established through a partnership among KNUST, AngloGold Ashanti Ghana, the Obuasi Municipal Assembly, and traditional leaders, repurposing former AngloGold Ashanti Northern Mines enclave infrastructure ("Old AGC").',
   programmeClusters: [
-    'Engineering Programmes (Geological, Metallurgical, Civil, Electrical & Electronic, Mechanical, Materials, Geomatic)',
+    'Engineering Programmes (e.g., Geological, Metallurgical, Civil, Electrical & Electronic, Mechanical, Materials, Geomatic)',
     'Allied Health Sciences (Nursing, Midwifery, Medical Laboratory Science)',
     'Business Administration Programmes',
     'Applied & Environmental Sciences',
@@ -29,10 +29,9 @@ export const VERIFIED_CAMPUS_FACTS = {
 };
 
 /**
- * Baseline directory entries grounded strictly in verified institutional records.
- * None of these entries carry fabricated coordinates: `coordinates: null` means
- * they appear in the Directory under "Unplaced" until located via Google Places,
- * OpenStreetMap, GIS import, or manual placement in Data Studio.
+ * Baseline directory entries grounded strictly in public institutional records.
+ * Zero fabricated coordinates: `coordinates: null` ensures unlocated units remain
+ * clearly listed under "Unplaced" until located via verified GIS data or field mapping.
  */
 export const BASELINE_INSTITUTIONAL_RECORDS: CampusLocation[] = [
   {
@@ -42,9 +41,9 @@ export const BASELINE_INSTITUTIONAL_RECORDS: CampusLocation[] = [
     coordinates: null,
     provenance: 'verified_institutional',
     description:
-      'Houses KNUST Obuasi undergraduate engineering programmes aligned with mining, geology, infrastructure, and industrial operations in the Ashanti Region.',
-    unitOrDepartment: 'College of Engineering (Obuasi Campus)',
-    campusZone: 'Academic Core (building coordinates pending verification)',
+      'Public KNUST Obuasi programme group covering undergraduate engineering disciplines aligned with mining, geology, and industrial sectors. Individual building locations are unconfirmed on this map.',
+    unitOrDepartment: 'KNUST College of Engineering (Obuasi Campus)',
+    campusZone: 'Unplaced — building coordinates pending verification',
     facilities: [
       'Geological Engineering',
       'Metallurgical Engineering',
@@ -53,8 +52,8 @@ export const BASELINE_INSTITUTIONAL_RECORDS: CampusLocation[] = [
       'Mechanical & Materials Engineering',
       'Geomatic Engineering',
     ],
-    accessNotes: 'Exact block entrance coordinates are not yet verified. Use Data Studio to assign a pin or import campus GIS data.',
-    sourceRef: 'KNUST / AngloGold Ashanti partnership public records',
+    accessNotes: 'Exact block entrance coordinates are unconfirmed. Assign a verified pin via Data Studio or import campus GIS data.',
+    sourceRef: 'Public KNUST / AngloGold Ashanti partnership records',
     updatedAt: '2026-12-27T00:00:00.000Z',
   },
   {
@@ -64,12 +63,12 @@ export const BASELINE_INSTITUTIONAL_RECORDS: CampusLocation[] = [
     coordinates: null,
     provenance: 'verified_institutional',
     description:
-      'Undergraduate health sciences teaching and clinical-track programmes delivered at KNUST Obuasi Campus.',
-    unitOrDepartment: 'College of Health Sciences (Obuasi Campus)',
-    campusZone: 'Academic Core (building coordinates pending verification)',
+      'Undergraduate health sciences programmes documented for KNUST Obuasi Campus. Specific teaching rooms and clinical facility coordinates remain unconfirmed.',
+    unitOrDepartment: 'KNUST College of Health Sciences (Obuasi Campus)',
+    campusZone: 'Unplaced — building coordinates pending verification',
     facilities: ['Nursing', 'Midwifery', 'Medical Laboratory Science'],
-    accessNotes: 'Exact teaching block and clinical training coordinates are pending field verification.',
-    sourceRef: 'KNUST Obuasi Campus academic listings',
+    accessNotes: 'Exact teaching block coordinates are pending field verification.',
+    sourceRef: 'Public KNUST Obuasi Campus programme references',
     updatedAt: '2026-12-27T00:00:00.000Z',
   },
   {
@@ -79,12 +78,12 @@ export const BASELINE_INSTITUTIONAL_RECORDS: CampusLocation[] = [
     coordinates: null,
     provenance: 'verified_institutional',
     description:
-      'Management and business administration undergraduate teaching unit operating at the Obuasi satellite campus.',
+      'Undergraduate business administration and management programmes offered at KNUST Obuasi Campus. Classroom block locations are unconfirmed.',
     unitOrDepartment: 'KNUST School of Business (Obuasi Campus)',
-    campusZone: 'Academic Core (building coordinates pending verification)',
-    facilities: ['Business Administration', 'Management options'],
+    campusZone: 'Unplaced — building coordinates pending verification',
+    facilities: ['Business Administration'],
     accessNotes: 'Exact classroom block coordinates pending field verification.',
-    sourceRef: 'KNUST Obuasi Campus academic listings',
+    sourceRef: 'Public KNUST Obuasi Campus programme references',
     updatedAt: '2026-12-27T00:00:00.000Z',
   },
   {
@@ -94,12 +93,12 @@ export const BASELINE_INSTITUTIONAL_RECORDS: CampusLocation[] = [
     coordinates: null,
     provenance: 'verified_institutional',
     description:
-      'Applied science teaching and environmental studies unit connected to the broader Obuasi mining and ecological landscape.',
-    unitOrDepartment: 'College of Science (Obuasi Campus)',
-    campusZone: 'Academic Core (building coordinates pending verification)',
-    facilities: ['Environmental Science', 'Applied Sciences'],
-    accessNotes: 'Exact laboratory and faculty room coordinates pending field verification.',
-    sourceRef: 'KNUST Obuasi Campus academic listings',
+      'Applied and environmental science programmes referenced in public KNUST Obuasi documentation. Specific lab locations remain unconfirmed.',
+    unitOrDepartment: 'KNUST College of Science (Obuasi Campus)',
+    campusZone: 'Unplaced — building coordinates pending verification',
+    facilities: ['Environmental Science'],
+    accessNotes: 'Exact laboratory coordinates pending field verification.',
+    sourceRef: 'Public KNUST Obuasi Campus programme references',
     updatedAt: '2026-12-27T00:00:00.000Z',
   },
   {
@@ -109,26 +108,26 @@ export const BASELINE_INSTITUTIONAL_RECORDS: CampusLocation[] = [
     coordinates: null,
     provenance: 'verified_institutional',
     description:
-      'Central coordination offices managing academic registry, campus operations, and student support within the retrofitted former AGC administrative complex.',
-    unitOrDepartment: 'Office of the Campus Management & Registry',
-    campusZone: 'Administrative Zone (pending pin verification)',
-    facilities: ['Campus Coordination', 'Registry Services', 'Student Support'],
-    accessNotes: 'Place the verified building pin using satellite view or a GeoJSON import.',
-    sourceRef: 'Public institutional overview',
+      'Administrative coordination and student registry function for the campus within repurposed former AngloGold Ashanti infrastructure. Exact block coordinates are unconfirmed.',
+    unitOrDepartment: 'Campus Management & Registry',
+    campusZone: 'Unplaced — pending pin verification',
+    facilities: [],
+    accessNotes: 'Specific office locations and hours are not yet verified. Place a confirmed pin using satellite view or GeoJSON import.',
+    sourceRef: 'Public KNUST / AngloGold Ashanti partnership overview',
     updatedAt: '2026-12-27T00:00:00.000Z',
   },
   {
     id: 'inst-ict-elearning',
-    name: 'ICT & E-Learning Support Facilities',
+    name: 'ICT & E-Learning Facilities',
     category: 'laboratory',
     coordinates: null,
-    provenance: 'verified_institutional',
+    provenance: 'provisional',
     description:
-      'Computer laboratories, campus connectivity nodes, and audio-visual lecture support enabling hybrid and virtual learning.',
-    unitOrDepartment: 'IT Support Unit (Obuasi Campus)',
-    campusZone: 'Pending coordinate verification',
-    facilities: ['Computer Labs', 'Campus Internet Connectivity', 'Audio-Visual E-Learning'],
-    sourceRef: 'Public campus infrastructure reports',
+      'Public reports reference computer laboratory and virtual learning infrastructure on campus. Exact room inventories and coordinates are unconfirmed.',
+    unitOrDepartment: 'IT Support Unit (unconfirmed room allocation)',
+    campusZone: 'Unplaced — pending coordinate verification',
+    facilities: [],
+    sourceRef: 'Public campus infrastructure press reports (unverified field inventory)',
     updatedAt: '2026-12-27T00:00:00.000Z',
   },
   {
@@ -136,26 +135,26 @@ export const BASELINE_INSTITUTIONAL_RECORDS: CampusLocation[] = [
     name: 'Library & Learning Resources',
     category: 'library',
     coordinates: null,
-    provenance: 'verified_institutional',
+    provenance: 'provisional',
     description:
-      'Library and reading support modelled after the main KNUST Kumasi library framework; exact wing coordinates pending verification.',
-    unitOrDepartment: 'University Library Services (Obuasi Extension)',
-    campusZone: 'Pending coordinate verification',
-    facilities: ['Reading Spaces', 'Digital Resource Access'],
-    sourceRef: 'Public institutional records',
+      'Library and reading support referenced as a satellite campus extension service. Exact wing location, capacity, and hours remain unconfirmed.',
+    unitOrDepartment: 'Library Services (Obuasi Campus)',
+    campusZone: 'Unplaced — pending coordinate verification',
+    facilities: [],
+    sourceRef: 'Public institutional overview (details pending verification)',
     updatedAt: '2026-12-27T00:00:00.000Z',
   },
   {
     id: 'inst-lecture-halls',
-    name: 'Campus Lecture Halls & Seminar Rooms',
+    name: 'Lecture Halls & Classrooms',
     category: 'lecture_hall',
     coordinates: null,
-    provenance: 'verified_institutional',
+    provenance: 'provisional',
     description:
-      'Retrofitted and expanded lecture blocks serving undergraduate cohorts across engineering, science, business, and health sciences.',
-    unitOrDepartment: 'Central Teaching Facilities',
-    campusZone: 'Academic Core (pending individual hall coordinates)',
-    facilities: ['Lecture Theatres', 'Classrooms', 'Hybrid Lecture Setups'],
+      'General entry representing teaching spaces across retrofitted campus blocks. Individual hall names, capacities, and coordinates are not yet recorded.',
+    unitOrDepartment: 'Teaching Facilities (unmapped)',
+    campusZone: 'Unplaced — pending individual hall coordinates',
+    facilities: [],
     sourceRef: 'Public campus infrastructure reports',
     updatedAt: '2026-12-27T00:00:00.000Z',
   },
@@ -166,11 +165,11 @@ export const BASELINE_INSTITUTIONAL_RECORDS: CampusLocation[] = [
     coordinates: null,
     provenance: 'provisional',
     description:
-      'Referenced in public KNUST Obuasi student housing records as a student hostel option. Exact coordinates have not yet been verified on this map.',
-    unitOrDepartment: 'Student Accommodation / Private Partner',
-    campusZone: 'Obuasi Student Housing Corridor (unplaced)',
-    facilities: ['Student accommodation'],
-    sourceRef: 'Public KNUST Obuasi housing references',
+      'Private student hostel name referenced in public Obuasi housing listings. Affiliation status, capacity, and exact building coordinates remain unconfirmed.',
+    unitOrDepartment: 'Student Accommodation (unverified listing)',
+    campusZone: 'Obuasi area — unplaced',
+    facilities: [],
+    sourceRef: 'Public KNUST Obuasi student housing references',
     updatedAt: '2026-12-27T00:00:00.000Z',
   },
   {
@@ -180,10 +179,10 @@ export const BASELINE_INSTITUTIONAL_RECORDS: CampusLocation[] = [
     coordinates: null,
     provenance: 'provisional',
     description:
-      'Referenced in public KNUST student housing listings for the Obuasi area. Exact building coordinates are awaiting field verification.',
-    unitOrDepartment: 'Student Accommodation / Private Partner',
-    campusZone: 'Obuasi Student Housing Corridor (unplaced)',
-    facilities: ['Student accommodation'],
+      'Student hostel name referenced in public KNUST housing listings for Obuasi. Affiliation status and exact coordinates remain unconfirmed.',
+    unitOrDepartment: 'Student Accommodation (unverified listing)',
+    campusZone: 'Obuasi area — unplaced',
+    facilities: [],
     sourceRef: 'Public KNUST housing portal references',
     updatedAt: '2026-12-27T00:00:00.000Z',
   },

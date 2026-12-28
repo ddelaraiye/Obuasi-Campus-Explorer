@@ -86,6 +86,82 @@ export function computePolygonAreaSqMeters(ring: Array<[number, number]>): numbe
   return Math.abs((total * EARTH_RADIUS_M * EARTH_RADIUS_M) / 2);
 }
 
+/**
+ * Computes area in square meters for Polygon (outer minus holes) or MultiPolygon.
+ */
+export function computeGeometryAreaSqMeters(geometry?: SimpleGeometry): number {
+  if (!geometry) return 0;
+  if (geometry.type === 'Polygon' && Array.isArray(geometry.coordinates)) {
+    const rings = geometry.coordinates as Array<Array<[number, number]>>;
+    if (rings.length === 0) return 0;
+    const outer = computePolygonAreaSqMeters(rings[0]);
+    const holes = rings.slice(1).reduce((sum, r) => sum + computePolygonAreaSqMeters(r), 0);
+    return Math.max(0, outer - holes);
+  }
+  if (geometry.type === 'MultiPolygon' && Array.isArray(geometry.coordinates)) {
+    const polys = geometry.coordinates as Array<Array<Array<[number, number]>>>;
+    return polys.reduce(
+      (sum, rings) =>
+        sum + computeGeometryAreaSqMeters({ type: 'Polygon', coordinates: rings }),
+      0
+    );
+  }
+  if (geometry.type === 'GeometryCollection' && Array.isArray(geometry.geometries)) {
+    return geometry.geometries.reduce((sum, g) => sum + computeGeometryAreaSqMeters(g), 0);
+  }
+  return 0;
+}
+
+function collectLonLatPoints(geometry?: SimpleGeometry, out: Array<[number, number]> = []): Array<[number, number]> {
+  if (!geometry) return out;
+  if (geometry.type === 'Point' && Array.isArray(geometry.coordinates)) {
+    const pt = geometry.coordinates as [number, number];
+    if (Number.isFinite(pt[0]) && Number.isFinite(pt[1])) out.push([pt[0], pt[1]]);
+    return out;
+  }
+  if (
+    (geometry.type === 'MultiPoint' || geometry.type === 'LineString') &&
+    Array.isArray(geometry.coordinates)
+  ) {
+    (geometry.coordinates as Array<[number, number]>).forEach((pt) => {
+      if (Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) out.push([pt[0], pt[1]]);
+    });
+    return out;
+  }
+  if (geometry.type === 'MultiLineString' && Array.isArray(geometry.coordinates)) {
+    (geometry.coordinates as Array<Array<[number, number]>>).forEach((line) => {
+      line.forEach((pt) => {
+        if (Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) out.push([pt[0], pt[1]]);
+      });
+    });
+    return out;
+  }
+  if (geometry.type === 'Polygon' && Array.isArray(geometry.coordinates)) {
+    const outer = (geometry.coordinates as Array<Array<[number, number]>>)[0];
+    if (Array.isArray(outer)) {
+      outer.forEach((pt) => {
+        if (Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) out.push([pt[0], pt[1]]);
+      });
+    }
+    return out;
+  }
+  if (geometry.type === 'MultiPolygon' && Array.isArray(geometry.coordinates)) {
+    (geometry.coordinates as Array<Array<Array<[number, number]>>>).forEach((rings) => {
+      const outer = rings[0];
+      if (Array.isArray(outer)) {
+        outer.forEach((pt) => {
+          if (Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) out.push([pt[0], pt[1]]);
+        });
+      }
+    });
+    return out;
+  }
+  if (geometry.type === 'GeometryCollection' && Array.isArray(geometry.geometries)) {
+    geometry.geometries.forEach((g) => collectLonLatPoints(g, out));
+  }
+  return out;
+}
+
 export function centroidOfGeometry(geometry?: SimpleGeometry): LatLng | null {
   if (!geometry) return null;
   if (geometry.type === 'Point' && Array.isArray(geometry.coordinates)) {
@@ -102,34 +178,33 @@ export function centroidOfGeometry(geometry?: SimpleGeometry): LatLng | null {
     }
     return null;
   }
-  if (geometry.type === 'Polygon' && Array.isArray(geometry.coordinates)) {
-    const rings = geometry.coordinates as Array<Array<[number, number]>>;
-    const ring = rings[0];
-    if (!Array.isArray(ring) || ring.length === 0) return null;
-    let sumLat = 0;
-    let sumLng = 0;
-    let count = 0;
-    for (const pt of ring) {
-      if (Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
-        sumLng += pt[0];
-        sumLat += pt[1];
-        count++;
-      }
-    }
-    if (count === 0) return null;
-    return { lat: sumLat / count, lng: sumLng / count };
+  const allPts = collectLonLatPoints(geometry);
+  if (allPts.length === 0) return null;
+  let sumLat = 0;
+  let sumLng = 0;
+  for (const [lng, lat] of allPts) {
+    sumLng += lng;
+    sumLat += lat;
   }
-  return null;
+  return { lat: sumLat / allPts.length, lng: sumLng / allPts.length };
 }
 
 export function mapOsmTagsToCategory(tags: Record<string, string>): CampusCategory {
   const amenity = (tags.amenity || '').toLowerCase();
   const building = (tags.building || '').toLowerCase();
   const leisure = (tags.leisure || '').toLowerCase();
+  const tourism = (tags.tourism || '').toLowerCase();
+  const shop = (tags.shop || '').toLowerCase();
   const name = (tags.name || '').toLowerCase();
 
   if (amenity === 'library' || name.includes('library')) return 'library';
-  if (amenity === 'parking' || tags.barrier === 'gate' || tags.entrance || amenity === 'bus_station') {
+  if (
+    amenity === 'parking' ||
+    amenity === 'fuel' ||
+    tags.barrier === 'gate' ||
+    tags.entrance ||
+    amenity === 'bus_station'
+  ) {
     return 'transport';
   }
   if (
@@ -137,8 +212,10 @@ export function mapOsmTagsToCategory(tags: Record<string, string>): CampusCatego
     amenity === 'hospital' ||
     amenity === 'pharmacy' ||
     amenity === 'doctors' ||
+    shop === 'pharmacy' ||
     name.includes('clinic') ||
-    name.includes('hospital')
+    name.includes('hospital') ||
+    name.includes('pharmacy')
   ) {
     return 'health';
   }
@@ -166,6 +243,7 @@ export function mapOsmTagsToCategory(tags: Record<string, string>): CampusCatego
     return 'sports';
   }
   if (
+    ['hostel', 'guest_house', 'hotel', 'motel', 'apartment'].includes(tourism) ||
     building === 'dormitory' ||
     building === 'residential' ||
     building === 'apartments' ||
@@ -199,6 +277,99 @@ export function mapOsmTagsToCategory(tags: Record<string, string>): CampusCatego
   return 'landmark';
 }
 
+export function mapGooglePlaceTypesToCategory(
+  types: string[] | undefined,
+  primaryType: string | undefined,
+  displayName: string
+): CampusCategory {
+  const name = displayName.toLowerCase();
+  const typeSet = new Set((types ?? []).map((t) => t.toLowerCase()));
+  if (primaryType) typeSet.add(primaryType.toLowerCase());
+
+  if (typeSet.has('library') || name.includes('library')) return 'library';
+  if (
+    typeSet.has('hospital') ||
+    typeSet.has('medical_clinic') ||
+    typeSet.has('doctor') ||
+    typeSet.has('pharmacy') ||
+    typeSet.has('health') ||
+    name.includes('clinic') ||
+    name.includes('hospital')
+  ) {
+    return 'health';
+  }
+  if (
+    typeSet.has('restaurant') ||
+    typeSet.has('cafe') ||
+    typeSet.has('fast_food_restaurant') ||
+    typeSet.has('meal_takeaway') ||
+    typeSet.has('bakery') ||
+    typeSet.has('food_court') ||
+    name.includes('canteen') ||
+    name.includes('cafeteria')
+  ) {
+    return 'dining';
+  }
+  if (
+    typeSet.has('lodging') ||
+    typeSet.has('hotel') ||
+    typeSet.has('guest_house') ||
+    typeSet.has('student_housing') ||
+    name.includes('hostel') ||
+    name.includes('hall')
+  ) {
+    return 'accommodation';
+  }
+  if (
+    typeSet.has('parking') ||
+    typeSet.has('bus_station') ||
+    typeSet.has('bus_stop') ||
+    typeSet.has('transit_station') ||
+    typeSet.has('gas_station') ||
+    name.includes('gate') ||
+    name.includes('entrance') ||
+    name.includes('station')
+  ) {
+    return 'transport';
+  }
+  if (
+    typeSet.has('park') ||
+    typeSet.has('gym') ||
+    typeSet.has('stadium') ||
+    typeSet.has('athletic_field') ||
+    typeSet.has('sports_complex') ||
+    name.includes('pitch') ||
+    name.includes('stadium') ||
+    name.includes('park')
+  ) {
+    return 'sports';
+  }
+  if (name.includes('lab') || name.includes('laboratory') || name.includes('ict')) {
+    return 'laboratory';
+  }
+  if (name.includes('lecture') || name.includes('auditorium') || name.includes('classroom')) {
+    return 'lecture_hall';
+  }
+  if (
+    typeSet.has('local_government_office') ||
+    typeSet.has('city_hall') ||
+    name.includes('admin') ||
+    name.includes('registry')
+  ) {
+    return 'administration';
+  }
+  if (
+    typeSet.has('university') ||
+    typeSet.has('college') ||
+    typeSet.has('school') ||
+    name.includes('faculty') ||
+    name.includes('department')
+  ) {
+    return 'academic';
+  }
+  return 'landmark';
+}
+
 export function normalizeCategoryString(raw: string): CampusCategory {
   const value = (raw || '').trim().toLowerCase();
   if (value.includes('admin') || value.includes('office') || value.includes('registry')) return 'administration';
@@ -208,8 +379,9 @@ export function normalizeCategoryString(raw: string): CampusCategory {
   if (value.includes('hostel') || value.includes('accomm') || value.includes('dorm') || value.includes('resid')) return 'accommodation';
   if (value.includes('din') || value.includes('food') || value.includes('cafe') || value.includes('canteen')) return 'dining';
   if (value.includes('health') || value.includes('clinic') || value.includes('hosp') || value.includes('pharm')) return 'health';
-  if (value.includes('sport') || value.includes('rec') || value.includes('park') || value.includes('pitch')) return 'sports';
-  if (value.includes('trans') || value.includes('park') || value.includes('gate') || value.includes('entr') || value.includes('bus')) return 'transport';
+  if (value.includes('sport') || value.includes('rec') || value.includes('pitch')) return 'sports';
+  if (value.includes('trans') || value.includes('parking') || value.includes('gate') || value.includes('entr') || value.includes('bus')) return 'transport';
+  if (value.includes('park')) return 'sports';
   if (value.includes('acad') || value.includes('dept') || value.includes('facul') || value.includes('school') || value.includes('univ')) return 'academic';
   return 'landmark';
 }
