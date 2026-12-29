@@ -1,0 +1,12 @@
+feature,problem_hypothesis,user_segment,problem_severity_1_5,frequency_1_5,audience_reach_1_5,differentiation_1_5,evidence_confidence_1_5,maintenance_feasibility_1_5,cost_efficiency_1_5,weighted_score,status,evidence_needed
+Campus Explorer,Find and understand campus places,All students,,,,,,,,,Existing capability; audit,Observed usability tests and campus data verification
+Hostel Finder,Compare accommodation options,Freshers and off-campus students,,,,,,,,,Existing capability; complement KOSASS and audit,Student interviews and listing verification
+Essentials directory,Find local goods and services,All students,,,,,,,,,Existing capability; audit,Usage frequency and field survey
+Campus Guide,Understand university processes and local student life,Freshers,,,,,,,,,Existing capability; audit,Content accuracy and fresher interviews
+Saved Places,Retain useful places and accommodation leads,All students,,,,,,,,,Existing capability; audit,Observed repeat usage
+Transport information,Understand mobility options in Obuasi,Commuters and off-campus students,,,,,,,,,Hypothesis; investigate,Travel diaries interviews route/fare survey data owner
+Student resource hub,Find authoritative university procedures and contacts,Freshers and continuing students,,,,,,,,,Hypothesis; investigate,Search-task interviews official source inventory
+Events and opportunities,Discover relevant activities and opportunities,All students,,,,,,,,,Hypothesis; test,Organiser interviews and update ownership
+Personal timetable/reminders,Manage recurring academic tasks,Continuing students,,,,,,,,,Hypothesis; defer pending interviews,Current tool usage and willingness to switch
+Student marketplace,Buy/sell products and services,Student buyers and sellers,,,,,,,,,Competitive; validate before build,Seller density and buyer/seller interviews
+Feedback and corrections,Report issues and influence improvements,All users,,,,,,,,,Required release capability,Submission quality and resolution time
