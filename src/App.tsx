@@ -12,7 +12,6 @@ import {
   MapPinPlus,
   Navigation,
   Ruler,
-  Search,
   ShoppingBag,
   Wrench,
 } from 'lucide-react';
@@ -1810,7 +1809,11 @@ export default function App() {
           {activeRoute === 'saved' && (
             <SavedView
               campusAnchor={campusAnchor}
-              allLocations={[...allLocations, ...osmEssentials, ...osmHostelLeads]}
+              allLocations={Array.from(
+                new Map(
+                  [...allLocations, ...osmEssentials, ...osmHostelLeads].map((loc) => [loc.id, loc])
+                ).values()
+              )}
               bookmarks={workspace.bookmarks}
               hostels={allHostels}
               hostelShortlist={hostelShortlist}
@@ -1818,7 +1821,16 @@ export default function App() {
               onToggleBookmark={handleToggleBookmark}
               onToggleHostelShortlist={handleToggleHostelShortlist}
               onToggleCompare={handleToggleHostelCompare}
-              onOpenLocation={(id) => navigateTo('explore', { locationId: id })}
+              onOpenLocation={(id) => {
+                const external =
+                  osmEssentials.find((l) => l.id === id) ??
+                  osmHostelLeads.find((l) => l.id === id);
+                if (external && !allLocations.some((l) => l.id === id)) {
+                  handleOpenExternalPoiOnMap(external);
+                } else {
+                  navigateTo('explore', { locationId: id });
+                }
+              }}
               onOpenHostel={(id) => navigateTo('hostels', { hostelId: id })}
               onNavigate={(route) => navigateTo(route)}
               onExportBackup={handleExportJson}
@@ -2176,6 +2188,18 @@ export default function App() {
                     <dt className="text-[#56635E]">Map overlay</dt>
                     <dd className="font-mono font-semibold text-[#1C2421]">
                       {pendingBackup.stats.hasOverlay ? 'Yes' : 'No'}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="text-[#56635E]">Hostels</dt>
+                    <dd className="font-mono font-semibold text-[#1C2421]">
+                      {pendingBackup.snapshot?.hostels?.length ?? 0}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="text-[#56635E]">Shortlisted</dt>
+                    <dd className="font-mono font-semibold text-[#1C2421]">
+                      {pendingBackup.snapshot?.hostelShortlist?.length ?? 0}
                     </dd>
                   </div>
                 </dl>
