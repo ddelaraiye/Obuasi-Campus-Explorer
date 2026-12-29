@@ -5,7 +5,9 @@ import {
   BookOpen,
   Bookmark,
   Compass,
+  ExternalLink,
   MapPin,
+  MessageSquarePlus,
   Search,
   ShoppingBag,
   Wrench,
@@ -27,7 +29,15 @@ interface HomeViewProps {
   hostels: HostelListing[];
   bookmarks: string[];
   hostelShortlist: string[];
-  onNavigate: (route: StudentRoute, options?: { searchQuery?: string; locationId?: string; hostelId?: string }) => void;
+  onNavigate: (
+    route: StudentRoute,
+    options?: {
+      searchQuery?: string;
+      locationId?: string;
+      hostelId?: string;
+      feedbackContext?: string;
+    }
+  ) => void;
   onSearchGooglePlaces: (query: string) => void;
 }
 
@@ -405,19 +415,72 @@ export function HomeView({
         </div>
       </section>
 
-      {/* Quiet Footer with Distinct Maintainer Workspace Link */}
-      <footer className="max-w-6xl mx-auto px-4 sm:px-6 mt-12 pt-6 border-t border-[#E2DFD7] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[12px] text-[#56635E]">
+      {/* Student Desk & Feedback Strip */}
+      <section className="max-w-6xl mx-auto px-4 sm:px-6 mt-10 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <button
+          type="button"
+          onClick={() => onNavigate('desk')}
+          className="text-left p-5 rounded-xl bg-white border border-[#E2DFD7] hover:border-[#1E3A5F]/40 transition-colors flex items-start justify-between gap-4 cursor-pointer"
+        >
+          <div className="space-y-1">
+            <div className="text-[12px] font-semibold text-[#1E3A5F] flex items-center gap-1.5">
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Student Desk</span>
+            </div>
+            <h2 className="text-[16px] font-bold text-[#1C2421]">
+              Official KNUST Portals & First-Week Checklist
+            </h2>
+            <p className="text-[13px] text-[#56635E] leading-relaxed">
+              Quick links to KOSASS Obuasi hostels, Student Portal, UITS IT support, DoSA welfare guidance, and Admissions.
+            </p>
+          </div>
+          <ArrowRight className="w-4 h-4 text-[#1E3A5F] shrink-0 mt-1" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('feedback', { feedbackContext: 'Home page' })}
+          className="text-left p-5 rounded-xl bg-[#F2F0EA] border border-[#E2DFD7] hover:border-[#0F766E]/40 transition-colors flex items-start justify-between gap-4 cursor-pointer"
+        >
+          <div className="space-y-1">
+            <div className="text-[12px] font-semibold text-[#0F766E] flex items-center gap-1.5">
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span>Feedback & Ideas</span>
+            </div>
+            <h2 className="text-[16px] font-bold text-[#1C2421]">
+              Help us make the Student Map more useful
+            </h2>
+            <p className="text-[13px] text-[#56635E] leading-relaxed">
+              Report bugs, correct outdated hostel or building info, request missing services, or share feature ideas — anonymously if you prefer.
+            </p>
+          </div>
+          <ArrowRight className="w-4 h-4 text-[#0F766E] shrink-0 mt-1" />
+        </button>
+      </section>
+
+      {/* Quiet Footer with Distinct Feedback & Maintainer Workspace Links */}
+      <footer className="max-w-6xl mx-auto px-4 sm:px-6 mt-10 pt-6 border-t border-[#E2DFD7] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[12px] text-[#56635E]">
         <div>
           KNUST Obuasi Student Map · Local-first student companion · Map data © Google Maps & OpenStreetMap contributors
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate('manage')}
-          className="inline-flex items-center gap-1.5 font-semibold text-[#56635E] hover:text-[#14532D] cursor-pointer self-start sm:self-auto"
-        >
-          <Wrench className="w-3.5 h-3.5" />
-          <span>Maintainer Workspace</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-4 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => onNavigate('feedback')}
+            className="inline-flex items-center gap-1.5 font-semibold text-[#0F766E] hover:underline cursor-pointer"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+            <span>Feedback</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('manage')}
+            className="inline-flex items-center gap-1.5 font-semibold text-[#56635E] hover:text-[#14532D] cursor-pointer"
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            <span>Maintainer Workspace</span>
+          </button>
+        </div>
       </footer>
     </div>
   );

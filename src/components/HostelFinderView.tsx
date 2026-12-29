@@ -9,11 +9,13 @@ import {
   Map as MapIcon,
   MapPin,
   MessageCircle,
+  MessageSquarePlus,
   Navigation,
   Phone,
   RefreshCw,
   Scale,
   Search,
+  Share2,
   SlidersHorizontal,
   Sparkles,
   X,
@@ -38,6 +40,8 @@ import {
   SpatialLayer,
 } from '../types/atlas';
 import { formatDistance, haversineDistanceMeters } from '../utils/geo';
+import { trackEvent } from '../utils/analytics';
+import { buildShareableUrl, buildWhatsAppShareUrl, shareStudentLink } from '../utils/share';
 import { AtlasMap } from './AtlasMap';
 
 type SortOption = 'distance' | 'rent' | 'name' | 'verified';
@@ -72,6 +76,7 @@ interface HostelFinderViewProps {
     error: string | null;
   }) => void;
   onNotify: (message: string, tone?: 'info' | 'success' | 'error') => void;
+  onReportHostel?: (hostel: HostelListing) => void;
 }
 
 function cleanPhoneHref(raw: string | null): string | null {
@@ -114,6 +119,7 @@ export function HostelFinderView({
   routeState,
   onRouteSummary,
   onNotify,
+  onReportHostel,
 }: HostelFinderViewProps) {
   const [search, setSearch] = useState(initialSearchQuery ?? '');
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -358,6 +364,11 @@ export function HostelFinderView({
 
   const selectHostel = (entry: { hostel: HostelListing }) => {
     setSelectedHostelId(entry.hostel.id);
+    trackEvent('hostel_detail_viewed', {
+      hostelId: entry.hostel.id,
+      verificationStatus: entry.hostel.verificationStatus,
+      hasCoords: Boolean(entry.hostel.coordinates),
+    });
     if (entry.hostel.coordinates) {
       setFlyToTarget({ coord: entry.hostel.coordinates, zoom: 16, nonce: Date.now() });
     }
@@ -825,6 +836,25 @@ export function HostelFinderView({
                 </div>
               )}
 
+              {/* Official KOSASS Companion Notice */}
+              <div className="p-4 rounded-xl bg-[#EAF0F6] border border-[#CBD6E2] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[12.5px]">
+                <div className="space-y-0.5 text-[#1C2421]">
+                  <div className="font-bold">Official KNUST accommodation portal (KOSASS)</div>
+                  <p className="text-[#455A64]">
+                    Always cross-check recognized Obuasi hostels and official payment guidance on KOSASS before making any deposit.
+                  </p>
+                </div>
+                <a
+                  href="https://kosass.knust.edu.gh/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#CBD6E2] font-semibold text-[#1E3A5F] hover:bg-[#F4F7FA] whitespace-nowrap shrink-0 self-start sm:self-auto"
+                >
+                  <span>Open KOSASS</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+
               {/* OSM Accommodation Leads (5 km Obuasi discovery — clearly separated as unverified!) */}
               <section className="space-y-3 pt-4 border-t border-[#E2DFD7]">
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
@@ -1013,7 +1043,10 @@ export function HostelFinderView({
                         <>
                           <button
                             type="button"
-                            onClick={() => onRequestRouteToHostel(h, 'WALKING')}
+                            onClick={() => {
+                              trackEvent('hostel_directions_clicked', { hostelId: h.id, mode: 'WALKING' });
+                              onRequestRouteToHostel(h, 'WALKING');
+                            }}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#0F766E] text-white text-[12px] font-semibold cursor-pointer"
                           >
                             <Footprints className="w-3.5 h-3.5" />
@@ -1021,13 +1054,58 @@ export function HostelFinderView({
                           </button>
                           <button
                             type="button"
-                            onClick={() => onRequestRouteToHostel(h, 'DRIVING')}
+                            onClick={() => {
+                              trackEvent('hostel_directions_clicked', { hostelId: h.id, mode: 'DRIVING' });
+                              onRequestRouteToHostel(h, 'DRIVING');
+                            }}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white border border-[#E2DFD7] text-[#1C2421] text-[12px] font-semibold cursor-pointer"
                           >
                             <Navigation className="w-3.5 h-3.5" />
                             <span>Drive</span>
                           </button>
                         </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const shareUrl = buildShareableUrl('hostels', { hostelId: h.id });
+                          const res = await shareStudentLink({
+                            title: h.name,
+                            text: `${h.name} on KNUST Obuasi Student Map`,
+                            url: shareUrl,
+                          });
+                          trackEvent('place_shared', { kind: 'hostel', method: res });
+                          if (res === 'clipboard') onNotify('Copied hostel link to clipboard.', 'success');
+                          else if (res === 'failed') onNotify('Could not copy link automatically.', 'error');
+                        }}
+                        title="Share hostel link"
+                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md bg-white border border-[#E2DFD7] text-[#1C2421] hover:bg-[#F2F0EA] text-[12px] font-semibold cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                      </button>
+                      <a
+                        href={buildWhatsAppShareUrl(
+                          h.name,
+                          buildShareableUrl('hostels', { hostelId: h.id }),
+                          'Viewed on KNUST Obuasi Student Map'
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => trackEvent('place_shared', { kind: 'hostel', method: 'whatsapp' })}
+                        title="Share via WhatsApp"
+                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md bg-white border border-[#E2DFD7] text-[#0F766E] hover:bg-[#E6F4F2] text-[12px] font-semibold"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                      </a>
+                      {onReportHostel && (
+                        <button
+                          type="button"
+                          onClick={() => onReportHostel(h)}
+                          title="Report incorrect or outdated hostel info"
+                          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md bg-white border border-[#E2DFD7] text-[#56635E] hover:text-[#0F766E] text-[12px] font-semibold cursor-pointer"
+                        >
+                          <MessageSquarePlus className="w-3.5 h-3.5" />
+                        </button>
                       )}
                     </div>
                   </div>
@@ -1167,6 +1245,7 @@ export function HostelFinderView({
                           {phoneHref && (
                             <a
                               href={phoneHref}
+                              onClick={() => trackEvent('hostel_contact_clicked', { hostelId: h.id, channel: 'phone' })}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14532D] text-white text-[12px] font-semibold"
                             >
                               <Phone className="w-3.5 h-3.5" />
@@ -1178,6 +1257,7 @@ export function HostelFinderView({
                               href={waHref}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={() => trackEvent('hostel_contact_clicked', { hostelId: h.id, channel: 'whatsapp' })}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] text-white text-[12px] font-semibold"
                             >
                               <MessageCircle className="w-3.5 h-3.5" />

@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
   ExternalLink,
   Loader2,
   MapPin,
+  MessageSquarePlus,
   RefreshCw,
   Search,
 } from 'lucide-react';
@@ -105,6 +106,8 @@ interface EssentialsViewProps {
   onToggleBookmark: (id: string) => void;
   onOpenOnMap: (loc: CampusLocation) => void;
   onSearchGooglePlaces: (query: string) => void;
+  onSuggestMissing?: (context: string) => void;
+  initialSearchQuery?: string;
 }
 
 export function EssentialsView({
@@ -119,9 +122,17 @@ export function EssentialsView({
   onToggleBookmark,
   onOpenOnMap,
   onSearchGooglePlaces,
+  onSuggestMissing,
+  initialSearchQuery = '',
 }: EssentialsViewProps) {
   const [group, setGroup] = useState<EssentialGroup>('all');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialSearchQuery);
+
+  useEffect(() => {
+    if (initialSearchQuery) {
+      setSearch(initialSearchQuery);
+    }
+  }, [initialSearchQuery]);
 
   const bookmarkSet = useMemo(() => new Set(bookmarks), [bookmarks]);
 
@@ -342,9 +353,21 @@ export function EssentialsView({
           </div>
         )}
 
-        <p className="text-[11.5px] text-[#56635E] pt-2">
-          External discoveries from OpenStreetMap and Google Places are candidates rather than officially endorsed campus services. Verify hours and availability directly.
-        </p>
+        <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11.5px] text-[#56635E]">
+          <p>
+            External discoveries from OpenStreetMap and Google Places are candidates rather than officially endorsed campus services. Verify hours and availability directly.
+          </p>
+          {onSuggestMissing && (
+            <button
+              type="button"
+              onClick={() => onSuggestMissing(`Student Essentials: ${activeGroupMeta.label}`)}
+              className="inline-flex items-center gap-1.5 font-semibold text-[#0F766E] hover:underline whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span>Suggest missing place</span>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

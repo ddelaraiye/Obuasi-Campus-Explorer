@@ -68,27 +68,21 @@ import { HostelFinderView } from './components/HostelFinderView';
 import { EssentialsView } from './components/EssentialsView';
 import { CampusGuideView } from './components/CampusGuideView';
 import { SavedView } from './components/SavedView';
+import { StudentDeskView } from './components/StudentDeskView';
+import { FeedbackView } from './components/FeedbackView';
+import { recordSessionStart, trackEvent } from './utils/analytics';
+import {
+  buildHashRoute,
+  buildShareableUrl,
+  parseRouteFromUrl,
+  shareStudentLink,
+} from './utils/share';
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) ?? '';
 
-const VALID_ROUTES: StudentRoute[] = [
-  'home',
-  'explore',
-  'hostels',
-  'essentials',
-  'saved',
-  'guide',
-  'manage',
-];
-
-function resolveInitialRoute(): StudentRoute {
-  if (typeof window === 'undefined') return 'home';
-  const params = new URLSearchParams(window.location.search);
-  const mode = params.get('mode');
-  if (mode === 'manage') return 'manage';
-  const hash = window.location.hash.replace(/^#/, '').toLowerCase() as StudentRoute;
-  if (VALID_ROUTES.includes(hash)) return hash;
-  return 'home';
+function resolveInitialParsedRoute() {
+  if (typeof window === 'undefined') return { route: 'home' as StudentRoute };
+  return parseRouteFromUrl(window.location.search, window.location.hash);
 }
 
 function buildWideAreaOsmLocations(
@@ -281,9 +275,20 @@ export default function App() {
   const [pendingBackup, setPendingBackup] = useState<BackupValidationResult | null>(null);
 
   // Primary Student Companion route (separate from Maintainer Workspace `manage`)
-  const [activeRoute, setActiveRoute] = useState<StudentRoute>(() => resolveInitialRoute());
-  const [hostelInitialSearch, setHostelInitialSearch] = useState<string>('');
-  const [hostelInitialSelectedId, setHostelInitialSelectedId] = useState<string | null>(null);
+  const [initialParsedRoute] = useState(() => resolveInitialParsedRoute());
+  const [activeRoute, setActiveRoute] = useState<StudentRoute>(initialParsedRoute.route);
+  const [hostelInitialSearch, setHostelInitialSearch] = useState<string>(
+    initialParsedRoute.route === 'hostels' ? initialParsedRoute.searchQuery ?? '' : ''
+  );
+  const [hostelInitialSelectedId, setHostelInitialSelectedId] = useState<string | null>(
+    initialParsedRoute.route === 'hostels' ? initialParsedRoute.hostelId ?? null : null
+  );
+  const [essentialsInitialSearch, setEssentialsInitialSearch] = useState<string>(
+    initialParsedRoute.route === 'essentials' ? initialParsedRoute.searchQuery ?? '' : ''
+  );
+  const [feedbackContext, setFeedbackContext] = useState<string | null>(
+    initialParsedRoute.feedbackContext ?? null
+  );
 
   // Dynamic live data sources
   const [campusAnchor, setCampusAnchor] = useState<CampusLocation | null>(null);
@@ -313,7 +318,7 @@ export default function App() {
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
   const [dataStudioOpen, setDataStudioOpen] = useState(
-    () => resolveInitialRoute() === 'manage'
+    () => initialParsedRoute.route === 'manage'
   );
   const [dataStudioTab, setDataStudioTab] = useState<DataStudioTab>('markers');
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
@@ -324,10 +329,14 @@ export default function App() {
   const [calibrationActive, setCalibrationActive] = useState(false);
 
   // Filters & selection
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(
+    initialParsedRoute.route === 'explore' ? initialParsedRoute.searchQuery ?? '' : ''
+  );
   const [selectedCategories, setSelectedCategories] = useState<CampusCategory[]>([]);
   const [scope, setScope] = useState<DirectoryScope>('all');
-  const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
+  const [selectedLocationId, setSelectedLocationId] = useState<string | null>(
+    initialParsedRoute.route === 'explore' ? initialParsedRoute.locationId ?? null : null
+  );
   const [dossierTab, setDossierTab] = useState<DossierTab>('overview');
   const [visibleLayerGroups, setVisibleLayerGroups] = useState<Record<LayerGroup, boolean>>({
     academic: true,
@@ -421,16 +430,38 @@ export default function App() {
     };
   }, [notify]);
 
-  // Sync browser hash navigation (supports #manage and Back/Forward)
+  // Record minimal session start analytics (no-op unless provider is registered)
+  useEffect(() => {
+    recordSessionStart();
+  }, []);
+
+  // Sync browser hash navigation (supports deep links, #desk, #feedback, #manage, Back/Forward)
   useEffect(() => {
     const onHashChange = () => {
-      const next = resolveInitialRoute();
-      setActiveRoute(next);
-      if (next === 'manage') {
+      const parsed = resolveInitialParsedRoute();
+      setActiveRoute(parsed.route);
+      if (parsed.route === 'manage') {
         setDataStudioOpen(true);
       } else {
         setDataStudioOpen(false);
         setCalibrationActive(false);
+      }
+      if (parsed.route === 'explore') {
+        if (parsed.locationId) {
+          setSelectedLocationId(parsed.locationId);
+          setDossierTab('overview');
+        }
+        if (parsed.searchQuery !== undefined) setSearchQuery(parsed.searchQuery);
+      }
+      if (parsed.route === 'hostels') {
+        if (parsed.hostelId) setHostelInitialSelectedId(parsed.hostelId);
+        if (parsed.searchQuery !== undefined) setHostelInitialSearch(parsed.searchQuery);
+      }
+      if (parsed.route === 'essentials' && parsed.searchQuery !== undefined) {
+        setEssentialsInitialSearch(parsed.searchQuery);
+      }
+      if (parsed.route === 'feedback' && parsed.feedbackContext) {
+        setFeedbackContext(parsed.feedbackContext);
       }
     };
     window.addEventListener('hashchange', onHashChange);
@@ -649,6 +680,21 @@ export default function App() {
     return Object.values(byId);
   }, [campusAnchor, googlePlaces, osmLocations, workspace]);
 
+  // Center map once when opening a shared #explore?location=... link
+  const initialDeepLinkFlownRef = useRef(false);
+  useEffect(() => {
+    if (initialDeepLinkFlownRef.current) return;
+    if (initialParsedRoute.route !== 'explore' || !initialParsedRoute.locationId) {
+      initialDeepLinkFlownRef.current = true;
+      return;
+    }
+    const target = allLocations.find((l) => l.id === initialParsedRoute.locationId);
+    if (target?.coordinates) {
+      initialDeepLinkFlownRef.current = true;
+      setFlyToTarget({ coord: target.coordinates, zoom: 17, nonce: Date.now() });
+    }
+  }, [initialParsedRoute, allLocations]);
+
   const selectedLocation = useMemo(
     () => allLocations.find((l) => l.id === selectedLocationId) ?? null,
     [allLocations, selectedLocationId]
@@ -786,6 +832,11 @@ export default function App() {
       setSelectedLocationId(id);
       setDossierTab('overview');
       setDataStudioOpen(false);
+      trackEvent('campus_location_viewed', {
+        locationId: target.id,
+        category: target.category,
+        provenance: target.provenance,
+      });
       if (window.innerWidth < 768) {
         setDirectoryOpen(false);
       }
@@ -946,6 +997,11 @@ export default function App() {
   const handleToggleBookmark = useCallback((id: string) => {
     setWorkspace((prev) => {
       const exists = prev.bookmarks.includes(id);
+      trackEvent('place_saved', {
+        itemType: 'location',
+        itemId: id,
+        saved: !exists,
+      });
       return {
         ...prev,
         bookmarks: exists ? prev.bookmarks.filter((b) => b !== id) : [...prev.bookmarks, id],
@@ -1330,6 +1386,11 @@ export default function App() {
     setWorkspace((prev) => {
       const current = prev.hostelShortlist ?? [];
       const exists = current.includes(id);
+      trackEvent('place_saved', {
+        itemType: 'hostel',
+        itemId: id,
+        saved: !exists,
+      });
       return {
         ...prev,
         hostelShortlist: exists ? current.filter((x) => x !== id) : [...current, id],
@@ -1386,7 +1447,7 @@ export default function App() {
     }));
   }, []);
 
-  // Navigation helper syncing URL hash for smooth student/maintainer transitions
+  // Navigation helper syncing shareable URL hash for student/maintainer transitions
   const navigateTo = useCallback(
     (
       route: StudentRoute,
@@ -1395,18 +1456,31 @@ export default function App() {
         category?: CampusCategory;
         locationId?: string;
         hostelId?: string;
+        feedbackContext?: string;
       }
     ) => {
       setActiveRoute(route);
       setToolsMenuOpen(false);
       if (typeof window !== 'undefined') {
-        window.history.replaceState(null, '', route === 'home' ? '#' : `#${route}`);
+        const hash = buildHashRoute(route, {
+          locationId: options?.locationId,
+          hostelId: options?.hostelId,
+          searchQuery: options?.searchQuery,
+          feedbackContext: options?.feedbackContext,
+        });
+        window.history.replaceState(null, '', hash);
       }
       if (route === 'manage') {
         setDataStudioOpen(true);
       } else {
         setDataStudioOpen(false);
         setCalibrationActive(false);
+      }
+      if (route === 'feedback') {
+        setFeedbackContext(options?.feedbackContext ?? null);
+      }
+      if (route === 'essentials' && options?.searchQuery !== undefined) {
+        setEssentialsInitialSearch(options.searchQuery);
       }
       if (route === 'hostels') {
         if (options?.searchQuery !== undefined) setHostelInitialSearch(options.searchQuery);
@@ -1752,6 +1826,7 @@ export default function App() {
               hostelShortlist={hostelShortlist}
               onNavigate={(route, options) => navigateTo(route, options)}
               onSearchGooglePlaces={(q) => {
+                trackEvent('search_submitted', { surface: 'home_places', queryLength: q.trim().length });
                 setActiveRoute('explore');
                 setPlacesSearchTrigger({ query: q, nonce: Date.now() });
               }}
@@ -1784,6 +1859,11 @@ export default function App() {
               routeState={routeState}
               onRouteSummary={handleRouteSummary}
               onNotify={notify}
+              onReportHostel={(hostel) =>
+                navigateTo('feedback', {
+                  feedbackContext: `Hostel listing: ${hostel.name} (${hostel.id})`,
+                })
+              }
             />
           )}
 
@@ -1796,13 +1876,16 @@ export default function App() {
               osmEssentialsError={osmEssentialsError}
               osmEssentialsStale={osmEssentialsStale}
               bookmarks={workspace.bookmarks}
+              initialSearchQuery={essentialsInitialSearch}
               onRefreshEssentials={() => void fetchOsmEssentials(true)}
               onToggleBookmark={handleToggleBookmark}
               onOpenOnMap={handleOpenExternalPoiOnMap}
               onSearchGooglePlaces={(q) => {
+                trackEvent('search_submitted', { surface: 'essentials_places', queryLength: q.trim().length });
                 setActiveRoute('explore');
                 setPlacesSearchTrigger({ query: q, nonce: Date.now() });
               }}
+              onSuggestMissing={(ctx) => navigateTo('feedback', { feedbackContext: ctx })}
             />
           )}
 
@@ -1840,6 +1923,16 @@ export default function App() {
 
           {activeRoute === 'guide' && <CampusGuideView onAction={handleGuideAction} />}
 
+          {activeRoute === 'desk' && <StudentDeskView onNavigate={navigateTo} />}
+
+          {activeRoute === 'feedback' && (
+            <FeedbackView
+              contextLabel={feedbackContext}
+              onClearContext={() => setFeedbackContext(null)}
+              onNotify={notify}
+            />
+          )}
+
           {(activeRoute === 'explore' || activeRoute === 'manage') && (
             <>
               {/* Left Directory Rail */}
@@ -1853,7 +1946,10 @@ export default function App() {
                 bookmarks={workspace.bookmarks}
                 searchQuery={searchQuery}
                 onSearchChange={setSearchQuery}
-                onSearchGooglePlaces={(q) => setPlacesSearchTrigger({ query: q, nonce: Date.now() })}
+                onSearchGooglePlaces={(q) => {
+                  trackEvent('search_submitted', { surface: 'explore_places', queryLength: q.trim().length });
+                  setPlacesSearchTrigger({ query: q, nonce: Date.now() });
+                }}
                 selectedCategories={selectedCategories}
                 onToggleCategory={(cat) =>
                   setSelectedCategories((prev) =>
@@ -2028,6 +2124,27 @@ export default function App() {
                   followUpLoading={followUpLoadingId === selectedLocation.id}
                   onAskFollowUp={(q) => handleAskFollowUp(selectedLocation, q)}
                   showMaintainerActions={activeRoute === 'manage'}
+                  onShareLocation={(loc) => {
+                    const url = buildShareableUrl('explore', { locationId: loc.id });
+                    trackEvent('place_shared', {
+                      itemType: 'location',
+                      itemId: loc.id,
+                      channel: 'link',
+                    });
+                    void shareStudentLink({
+                      title: `${loc.name} — KNUST Obuasi Student Map`,
+                      text: `View ${loc.name} on the KNUST Obuasi Student Map`,
+                      url,
+                    }).then((res) => {
+                      if (res === 'clipboard') notify('Direct link copied to clipboard.', 'success');
+                      else if (res === 'failed') notify('Could not copy link automatically.', 'info');
+                    });
+                  }}
+                  onReportLocation={(loc) =>
+                    navigateTo('feedback', {
+                      feedbackContext: `Map location: ${loc.name} (${loc.id})`,
+                    })
+                  }
                 />
               )}
 

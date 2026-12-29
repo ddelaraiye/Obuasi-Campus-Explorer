@@ -5,10 +5,12 @@ import {
   Compass,
   Loader2,
   MapPin,
+  MessageSquarePlus,
   Navigation,
   Pencil,
   Ruler,
   Send,
+  Share2,
   Sparkles,
   Trash2,
   X,
@@ -59,6 +61,8 @@ interface LocationDossierProps {
   followUpLoading: boolean;
   onAskFollowUp: (question: string) => void;
   showMaintainerActions?: boolean;
+  onShareLocation?: (loc: CampusLocation) => void;
+  onReportLocation?: (loc: CampusLocation) => void;
 }
 
 export function LocationDossier({
@@ -87,6 +91,8 @@ export function LocationDossier({
   followUpLoading,
   onAskFollowUp,
   showMaintainerActions = false,
+  onShareLocation,
+  onReportLocation,
 }: LocationDossierProps) {
   const [questionInput, setQuestionInput] = useState('');
 
@@ -223,6 +229,29 @@ export function LocationDossier({
             <span className="text-[11.5px] text-[#9A5B25]">
               Coordinates pending confirmation
             </span>
+          )}
+
+          {onShareLocation && (
+            <button
+              type="button"
+              onClick={() => onShareLocation(location)}
+              title="Share direct link"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[12px] font-semibold bg-white border border-[#E2DFD7] text-[#1C2421] hover:bg-[#F2F0EA] transition-colors cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {onReportLocation && (
+            <button
+              type="button"
+              onClick={() => onReportLocation(location)}
+              title="Report incorrect or outdated info"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[12px] font-semibold bg-white border border-[#E2DFD7] text-[#56635E] hover:text-[#0F766E] hover:bg-[#E6F4F2] transition-colors cursor-pointer"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Report</span>
+            </button>
           )}
 
           {canEdit && (

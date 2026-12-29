@@ -4,6 +4,7 @@ import {
   Bookmark,
   Download,
   MapPin,
+  MessageSquarePlus,
   Scale,
   Trash2,
   Upload,
@@ -348,6 +349,18 @@ export function SavedView({
             )}
           </div>
         )}
+
+        <div className="pt-4 border-t border-[#E2DFD7] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#56635E]">
+          <span>Found outdated information on one of your saved places or hostels?</span>
+          <button
+            type="button"
+            onClick={() => onNavigate('feedback')}
+            className="inline-flex items-center gap-1.5 font-semibold text-[#0F766E] hover:underline cursor-pointer"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+            <span>Report via Feedback & Ideas</span>
+          </button>
+        </div>
       </div>
     </div>
   );

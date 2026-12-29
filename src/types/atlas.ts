@@ -26,6 +26,8 @@ export type StudentRoute =
   | 'essentials'
   | 'saved'
   | 'guide'
+  | 'desk'
+  | 'feedback'
   | 'manage';
 
 export type HostelVerificationStatus =
